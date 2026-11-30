@@ -107,13 +107,45 @@ footer { visibility: hidden; }
 }
 .qa-sub { color: #b9a8e6; font-size: 0.95rem; }
 .qa-welcome {
-    text-align: center;
-    color: #cfc2f5;
-    padding: 1.2rem;
-    margin: 1rem 0;
-    border: 1px dashed rgba(160, 110, 255, 0.4);
-    border-radius: 16px;
-    background: rgba(120, 70, 255, 0.08);
+    position: relative;
+    isolation: isolate;
+    padding: 0.4rem 0 0.2rem;
+    margin: 0.8rem 0 0.4rem;
+}
+.qa-welcome::before {
+    content: "";
+    position: absolute;
+    left: -2%;
+    top: 50%;
+    width: min(100%, 620px);
+    height: 200%;
+    transform: translateY(-50%);
+    background: radial-gradient(
+        ellipse closest-side,
+        rgba(94, 34, 165, 0.52) 0%,
+        rgba(76, 29, 149, 0.30) 55%,
+        rgba(76, 29, 149, 0) 100%
+    );
+    filter: blur(26px);
+    z-index: -1;
+    pointer-events: none;
+}
+.qa-hello {
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.2;
+    background: linear-gradient(90deg, #f1ecff, #b88cff, #7c4dff);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter:
+        drop-shadow(0 0 10px rgba(109, 40, 217, 0.50))
+        drop-shadow(0 0 26px rgba(76, 29, 149, 0.55));
+}
+.qa-hint {
+    color: #c9baf0;
+    font-size: 1.1rem;
+    margin-top: 0.3rem;
+    text-shadow: 0 0 16px rgba(109, 40, 217, 0.60);
 }
 [data-testid="stChatMessage"] {
     background: rgba(255, 255, 255, 0.06);
@@ -189,6 +221,29 @@ footer { visibility: hidden; }
             0 0 38px 9px rgba(91, 33, 182, 0.55);
     }
 }
+[data-testid="stElementContainer"]:has([data-testid="stPopover"]),
+.element-container:has([data-testid="stPopover"]) {
+    position: fixed;
+    top: 0.5rem;
+    right: 0.7rem;
+    z-index: 1000000;
+    width: auto !important;
+}
+[data-testid="stPopover"] { width: auto; }
+[data-testid="stPopover"] button,
+[data-testid="stPopoverButton"] {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: #e9e2ff !important;
+    font-size: 1.7rem !important;
+    line-height: 1 !important;
+    min-height: 0 !important;
+    padding: 0.1rem 0.6rem !important;
+}
+[data-testid="stPopover"] button svg,
+[data-testid="stPopoverButton"] svg { display: none; }
+[data-testid="stPopoverBody"] { max-width: min(92vw, 380px); }
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -210,17 +265,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-mic_choice = st.radio(
-    "🎤 Mic language",
-    ["Auto", "English", "اردو"],
-    horizontal=True,
-)
-
-speak_on = st.toggle("🔊 Read answers aloud", value=False)
-ai_on = st.toggle(
-    "🎙️ AI transcript for videos without captions (uses Supadata credits)",
-    value=True,
-)
 # ---------- Photo picker: its own camera/gallery buttons, no Streamlit upload needed ----------
 PICKER_HTML = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8">
@@ -353,26 +397,46 @@ def make_photo_picker():
 
 photo_picker = make_photo_picker()
 
-camera_on = st.toggle(
-    "📷 Quick camera (low quality). For sharp photos use the photo picker below",
-    value=False,
-)
-cam, cam_text, send_cam = None, "", False
-if camera_on:
-    cam_n = st.session_state.get("cam_n", 0)
-    cam = st.camera_input("Take a photo", key="cam_%d" % cam_n)
-    cam_text = st.text_input(
-        "Question about the photo (optional)", key="camq_%d" % cam_n
-    )
-    send_cam = st.button(
-        "📤 Send photo", key="camsend_%d" % cam_n, disabled=cam is None
-    )
 
+def settings_menu():
+    """The three-dots menu in the top corner (an expander on very old Streamlit)."""
+    popover = getattr(st, "popover", None)
+    if popover is not None:
+        return popover("⋮")
+    return st.expander("⚙️ Settings")
+
+
+cam, cam_text, send_cam = None, "", False
 pending_photos = []
 send_picked = False
-if photo_picker is not None:
-    picker_n = st.session_state.get("picker_n", 0)
-    with st.expander("📷 Photo: camera or gallery (use this if the + button fails)"):
+with settings_menu():
+    st.markdown("#### ⚙️ Settings")
+    mic_choice = st.radio(
+        "🎤 Mic language",
+        ["Auto", "English", "اردو"],
+        horizontal=True,
+    )
+    speak_on = st.toggle("🔊 Read answers aloud", value=False)
+    ai_on = st.toggle(
+        "🎙️ AI transcript for videos without captions (uses Supadata credits)",
+        value=True,
+    )
+    camera_on = st.toggle(
+        "📷 Quick camera (low quality). For sharp photos use the photo picker below",
+        value=False,
+    )
+    if camera_on:
+        cam_n = st.session_state.get("cam_n", 0)
+        cam = st.camera_input("Take a photo", key="cam_%d" % cam_n)
+        cam_text = st.text_input(
+            "Question about the photo (optional)", key="camq_%d" % cam_n
+        )
+        send_cam = st.button(
+            "📤 Send photo", key="camsend_%d" % cam_n, disabled=cam is None
+        )
+    if photo_picker is not None:
+        st.markdown("**📷 Photo: camera or gallery** (use this if the + button fails)")
+        picker_n = st.session_state.get("picker_n", 0)
         picked = photo_picker(key="picker_%d" % picker_n, default=None)
         if isinstance(picked, dict):
             for item in (picked.get("photos") or [])[:MAX_IMAGES]:
@@ -382,8 +446,8 @@ if photo_picker is not None:
                     pass
         if pending_photos:
             st.caption(
-                "✅ %d photo(s) ready. Type your question below and send, or press "
-                "the button." % len(pending_photos)
+                "✅ %d photo(s) ready. Close this menu, type your question and send, "
+                "or press the button." % len(pending_photos)
             )
             send_picked = st.button("📤 Send photo(s) now", key="picksend_%d" % picker_n)
 
@@ -2238,8 +2302,8 @@ if st.session_state.messages:
         st.rerun()
 else:
     st.markdown(
-        '<div class="qa-welcome">👋 Welcome!<br>'
-        "آپ اردو، رومن اردو یا انگریزی میں سوال پوچھ سکتے ہیں۔</div>",
+        '<div class="qa-welcome"><div class="qa-hello">👋 Welcome!</div>'
+        '<div class="qa-hint">You can ask in Urdu, Roman Urdu or English.</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -2255,6 +2319,14 @@ for index, message in enumerate(st.session_state.messages):
         message.get("sources"),
         message.get("images"),
     )
+
+if pending_photos:
+    st.caption(
+        "📎 %d photo(s) attached. Type your question below and send." % len(pending_photos)
+    )
+    if st.button("🗑️ Remove photo(s)", key="rmphotos_%d" % st.session_state.get("picker_n", 0)):
+        st.session_state.picker_n = st.session_state.get("picker_n", 0) + 1
+        st.rerun()
 
 try:
     prompt = st.chat_input(
