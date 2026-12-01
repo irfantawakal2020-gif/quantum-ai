@@ -224,7 +224,7 @@ footer { visibility: hidden; }
 [data-testid="stElementContainer"]:has([data-testid="stPopover"]),
 .element-container:has([data-testid="stPopover"]) {
     position: fixed;
-    top: 0.5rem;
+    top: 0.45rem;
     right: 0.7rem;
     z-index: 1000000;
     width: auto !important;
@@ -232,17 +232,47 @@ footer { visibility: hidden; }
 [data-testid="stPopover"] { width: auto; }
 [data-testid="stPopover"] button,
 [data-testid="stPopoverButton"] {
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-    color: #e9e2ff !important;
-    font-size: 1.7rem !important;
+    position: relative;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 52px !important;
+    height: 52px !important;
+    min-height: 52px !important;
+    padding: 0 !important;
+    border-radius: 50% !important;
+    background: rgba(255, 255, 255, 0.09) !important;
+    border: 1px solid rgba(167, 139, 250, 0.45) !important;
+    box-shadow: 0 0 16px rgba(124, 58, 237, 0.45) !important;
+    color: #f1ecff !important;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+[data-testid="stPopover"] button::after,
+[data-testid="stPopoverButton"]::after {
+    content: "";
+    position: absolute;
+    inset: -8px;  /* a larger invisible area, so a tap near the button still counts */
+}
+[data-testid="stPopover"] button p,
+[data-testid="stPopoverButton"] p,
+[data-testid="stPopover"] button [data-testid="stMarkdownContainer"] p {
+    margin: 0 !important;
+    font-size: 2.5rem !important;
+    font-weight: 800 !important;
     line-height: 1 !important;
-    min-height: 0 !important;
-    padding: 0.1rem 0.6rem !important;
+    color: #f1ecff !important;
+}
+[data-testid="stPopover"] button:hover,
+[data-testid="stPopoverButton"]:hover {
+    border-color: #a78bfa !important;
+    box-shadow: 0 0 22px rgba(139, 92, 246, 0.75) !important;
 }
 [data-testid="stPopover"] button svg,
-[data-testid="stPopoverButton"] svg { display: none; }
+[data-testid="stPopoverButton"] svg,
+[data-testid="stPopover"] button [data-testid="stIconMaterial"],
+[data-testid="stPopoverButton"] [data-testid="stIconMaterial"] { display: none !important; }
 [data-testid="stPopoverBody"] { max-width: min(92vw, 380px); }
 </style>
 """
