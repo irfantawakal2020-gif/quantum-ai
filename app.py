@@ -560,6 +560,79 @@ try {
 if speak_on:
     components.html(UNLOCK_HTML, height=0)
 
+# ---------- Phone photos: shrink and re-encode as JPEG in the browser before upload ----------
+PHOTO_FIX_JS = r"""(function () {
+  if (window.__qaPhotoFix) { return; }
+  window.__qaPhotoFix = true;
+  var MAX = 1800;
+  function isImg(f) {
+    return /^image\//.test(f.type || "") ||
+      /\.(jpe?g|png|webp|gif|bmp|jfif|jpe|heic|heif|avif|tiff?)$/i.test(f.name || "");
+  }
+  function legacy(file) {
+    return new Promise(function (res, rej) {
+      var u = URL.createObjectURL(file), im = new Image();
+      im.onload = function () { res(im); };
+      im.onerror = function () { rej(new Error("decode")); };
+      im.src = u;
+    });
+  }
+  function load(file) {
+    if (window.createImageBitmap) {
+      return createImageBitmap(file, { imageOrientation: "from-image" })
+        .catch(function () { return legacy(file); });
+    }
+    return legacy(file);
+  }
+  function shrink(file, i) {
+    if (!isImg(file)) { return Promise.resolve(file); }
+    return load(file).then(function (src) {
+      var w = src.width || src.naturalWidth, h = src.height || src.naturalHeight;
+      var k = Math.min(1, MAX / Math.max(w, h));
+      var c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(w * k));
+      c.height = Math.max(1, Math.round(h * k));
+      var x = c.getContext("2d");
+      x.fillStyle = "#fff";
+      x.fillRect(0, 0, c.width, c.height);
+      x.drawImage(src, 0, 0, c.width, c.height);
+      try { if (src.close) { src.close(); } } catch (e) {}
+      return new Promise(function (res) {
+        c.toBlob(function (b) {
+          if (!b) { res(file); return; }
+          res(new File([b], "photo_" + Date.now() + "_" + i + ".jpg",
+            { type: "image/jpeg", lastModified: Date.now() }));
+        }, "image/jpeg", 0.88);
+      });
+    }).catch(function () { return file; });
+  }
+  document.addEventListener("change", function (ev) {
+    var t = ev.target;
+    if (!t || t.tagName !== "INPUT" || t.type !== "file" || t.__qaDone) { return; }
+    var list = Array.prototype.slice.call(t.files || []);
+    if (!list.length || !list.some(isImg)) { return; }
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    Promise.all(list.map(shrink)).then(function (out) {
+      try {
+        var dt = new DataTransfer();
+        out.forEach(function (f) { dt.items.add(f); });
+        t.files = dt.files;
+      } catch (e) {}
+      t.__qaDone = true;
+      t.dispatchEvent(new Event("change", { bubbles: true }));
+      t.__qaDone = false;
+    });
+  }, true);
+})();"""
+PHOTO_FIX_HTML = (
+    "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded){"
+    "W.__qaPhotoFixLoaded=true;var s=W.document.createElement('script');"
+    "s.textContent=" + json.dumps(PHOTO_FIX_JS) + ";W.document.head.appendChild(s);}}"
+    "catch(e){}</script>"
+)
+components.html(PHOTO_FIX_HTML, height=0)
+
 today = date.today().strftime("%A, %d %B %Y")
 
 MATH_RULES = (
