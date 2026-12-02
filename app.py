@@ -1,4 +1,5 @@
 import base64
+import contextlib
 from datetime import date
 import difflib
 import io
@@ -82,7 +83,7 @@ CSS = """
 [data-testid="stHeader"] { background: transparent; }
 [data-testid="stToolbar"] { display: none; }
 footer { visibility: hidden; }
-.block-container { max-width: 760px; padding-top: 2rem; }
+.block-container { max-width: 760px; padding-top: 4.4rem; }
 .qa-header {
     display: flex;
     align-items: center;
@@ -225,7 +226,16 @@ footer { visibility: hidden; }
 .element-container:has([data-testid="stPopover"]) {
     position: fixed;
     top: 0.45rem;
-    right: 0.7rem;
+    left: 0.7rem;
+    right: auto !important;
+    z-index: 1000000;
+    width: auto !important;
+}
+.st-key-qa_menu {
+    position: fixed;
+    top: 0.45rem;
+    left: 0.7rem;
+    right: auto !important;
     z-index: 1000000;
     width: auto !important;
 }
@@ -428,12 +438,21 @@ def make_photo_picker():
 photo_picker = make_photo_picker()
 
 
+@contextlib.contextmanager
 def settings_menu():
-    """The three-dots menu in the top corner (an expander on very old Streamlit)."""
-    popover = getattr(st, "popover", None)
-    if popover is not None:
-        return popover("⋮")
-    return st.expander("⚙️ Settings")
+    """The three-dots menu in the top-left corner (an expander on very old Streamlit)."""
+    try:
+        holder = st.container(key="qa_menu")
+    except TypeError:
+        holder = st.container()
+    with holder:
+        popover = getattr(st, "popover", None)
+        if popover is not None:
+            with popover("⋮"):
+                yield
+        else:
+            with st.expander("⚙️ Settings"):
+                yield
 
 
 cam, cam_text, send_cam = None, "", False
