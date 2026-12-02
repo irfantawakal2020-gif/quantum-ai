@@ -2043,6 +2043,10 @@ try:  # iPhone HEIC photos, if the optional package is installed
     pillow_heif.register_heif_opener()
 except Exception:
     pass
+try:  # AVIF photos (some apps save pictures in this format even with a .jpg name)
+    pillow_heif.register_avif_opener()
+except Exception:
+    pass
 
 PATTERN_WORDS = re.compile(
     r"(?i)\b(pattern|example|method|approach|template|same way|same style|same format|"
@@ -2057,24 +2061,63 @@ UNCLEAR_WORDS = re.compile(
 )
 
 
+LAST_IMAGE_PROBLEM = [""]
+
+
+def sniff_image(data):
+    """A short description of what the bytes look like, to explain a failed photo."""
+    head = bytes(data[:16]) if data else b""
+    if not data:
+        return "empty file (0 bytes)"
+    if head[:3] == b"\xff\xd8\xff":
+        kind = "JPEG"
+    elif head[:8] == b"\x89PNG\r\n\x1a\n":
+        kind = "PNG"
+    elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        kind = "WEBP"
+    elif head[:3] == b"GIF":
+        kind = "GIF"
+    elif head[4:8] == b"ftyp":
+        kind = "HEIC/AVIF-type (" + head[8:12].decode("ascii", "replace") + ")"
+    elif not any(data[:64]):
+        kind = "all zeros (nothing real was read)"
+    elif head[:1] in (b"<", b"{"):
+        kind = "text/HTML (not a photo)"
+    else:
+        kind = "unknown format"
+    return kind + ", " + str(len(data)) + " bytes, starts " + head[:8].hex()
+
+
 def prepare_image(data):
     """Straightens (phone rotation), shrinks and re-encodes a photo as JPEG bytes."""
-    try:
-        from PIL import Image, ImageOps
-
-        Image.MAX_IMAGE_PIXELS = 300_000_000
-        photo = Image.open(io.BytesIO(data))
+    last_error = ""
+    for attempt_no in (1, 2):
         try:
-            photo.draft("RGB", (MAX_SIDE * 2, MAX_SIDE * 2))  # fast decode of huge JPEGs
-        except Exception:
-            pass
-        photo = ImageOps.exif_transpose(photo).convert("RGB")
-        photo.thumbnail((MAX_SIDE, MAX_SIDE))
-        out = io.BytesIO()
-        photo.save(out, "JPEG", quality=90)
-        return out.getvalue()
-    except Exception:
-        return None
+            from PIL import Image, ImageFile, ImageOps
+
+            Image.MAX_IMAGE_PIXELS = 300_000_000
+            ImageFile.LOAD_TRUNCATED_IMAGES = attempt_no == 2  # 2nd try: accept cut-off files
+            photo = Image.open(io.BytesIO(data))
+            if attempt_no == 1:
+                try:
+                    photo.draft("RGB", (MAX_SIDE * 2, MAX_SIDE * 2))  # fast decode of huge JPEGs
+                except Exception:
+                    pass
+            else:
+                photo.load()
+            photo = ImageOps.exif_transpose(photo)
+            if photo.mode.startswith("I") or photo.mode == "F":
+                photo = photo.convert("I").point(lambda v: v * (1 / 256)).convert("L")
+            photo = photo.convert("RGB")
+            photo.thumbnail((MAX_SIDE, MAX_SIDE))
+            out = io.BytesIO()
+            photo.save(out, "JPEG", quality=90)
+            LAST_IMAGE_PROBLEM[0] = ""
+            return out.getvalue()
+        except Exception as error:
+            last_error = type(error).__name__ + ": " + str(error)[:80]
+    LAST_IMAGE_PROBLEM[0] = sniff_image(data) + " | " + last_error
+    return None
 
 
 def rotate_jpeg(data, angle):
@@ -2575,13 +2618,15 @@ if prompt or camera_send or send_picked:
         if prepared:
             images.append(prepared)
         else:
-            failed.append(getattr(file, "name", "file"))
+            failed.append(
+                getattr(file, "name", "file") + " [" + LAST_IMAGE_PROBLEM[0] + "]"
+            )
     for raw in pending_photos[: max(0, MAX_IMAGES - len(images))]:
         prepared = prepare_image(raw)
         if prepared:
             images.append(prepared)
         else:
-            failed.append("photo")
+            failed.append("photo [" + LAST_IMAGE_PROBLEM[0] + "]")
     if pending_photos:
         st.session_state.picker_n = st.session_state.get("picker_n", 0) + 1
     if len(files) > MAX_IMAGES:
