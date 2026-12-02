@@ -284,6 +284,41 @@ footer { visibility: hidden; }
 [data-testid="stPopover"] button [data-testid="stIconMaterial"],
 [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] { display: none !important; }
 [data-testid="stPopoverBody"] { max-width: min(92vw, 380px); }
+/* long lines: wrap inside the chat bubble instead of running off the screen */
+[data-testid="stChatMessage"],
+[data-testid="stChatMessage"] > div,
+[data-testid="stChatMessageContent"],
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"],
+[data-testid="stChatMessage"] [data-testid="stVerticalBlock"] {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+[data-testid="stChatMessage"] p,
+[data-testid="stChatMessage"] li,
+[data-testid="stChatMessage"] h1,
+[data-testid="stChatMessage"] h2,
+[data-testid="stChatMessage"] h3,
+[data-testid="stChatMessage"] h4 {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+[data-testid="stChatMessage"] pre,
+[data-testid="stChatMessage"] pre code,
+[data-testid="stChatMessage"] code {
+    white-space: pre-wrap !important;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+[data-testid="stChatMessage"] table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+}
+[data-testid="stChatMessage"] img { max-width: 100%; height: auto; }
+[data-testid="stMarkdownContainer"] .katex { white-space: normal; }
+.katex-display > .katex { white-space: nowrap !important; }
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
