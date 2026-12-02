@@ -2417,8 +2417,9 @@ try:
         "Ask Quantum",
         accept_audio=True,
         accept_file="multiple",
-        file_type=["png", "jpg", "jpeg", "jpe", "jfif", "webp", "gif", "bmp", "tif",
-                   "tiff", "heic", "heif", "avif"],
+        # No file_type filter on purpose: some phone cameras / file managers give
+        # photos with an odd or missing extension and Streamlit marks those red.
+        # prepare_image() below checks every file itself.
     )
 except TypeError:
     prompt = st.chat_input("Ask Quantum", accept_audio=True)
