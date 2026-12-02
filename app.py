@@ -560,24 +560,43 @@ try {
 if speak_on:
     components.html(UNLOCK_HTML, height=0)
 
-# ---------- Phone photos: shrink and re-encode as JPEG in the browser before upload ----------
+# ---------- Phone photos: copy each photo into browser memory before upload (fixes red failed uploads) ----------
 PHOTO_FIX_JS = r"""(function () {
-  if (window.__qaPhotoFix2) { return; }
-  window.__qaPhotoFix2 = true;
-  var MAX = 1800;
-  function isImg(f) {
-    return /^image\//.test(f.type || "") ||
-      /\.(jpe?g|png|webp|gif|bmp|jfif|jpe|heic|heif|avif|tiff?)$/i.test(f.name || "");
+  if (window.__qaPhotoFix3) { return; }
+  window.__qaPhotoFix3 = true;
+  var BIG = 8 * 1024 * 1024;  // only photos above 8 MB are shrunk
+  var MAX = 2200;
+  var TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", jpe: "image/jpeg", jfif: "image/jpeg",
+    png: "image/png", webp: "image/webp", gif: "image/gif", bmp: "image/bmp",
+    heic: "image/heic", heif: "image/heif", avif: "image/avif", tif: "image/tiff", tiff: "image/tiff" };
+  function extOf(f) {
+    var m = /\.([A-Za-z0-9]+)$/.exec(f.name || "");
+    var e = m ? m[1].toLowerCase() : "";
+    if (!TYPES[e]) {
+      var t = (f.type || "").toLowerCase();
+      e = t === "image/png" ? "png" : t === "image/webp" ? "webp" : t === "image/gif" ? "gif" :
+        t === "image/heic" ? "heic" : t === "image/heif" ? "heif" : "jpg";
+    }
+    return e;
   }
-  function legacy(file) {
+  function isImg(f) {
+    return /^image\//.test(f.type || "") || TYPES[extOf(f)] && /\.[A-Za-z0-9]+$/.test(f.name || "");
+  }
+  function readBytes(file) {
+    if (file.arrayBuffer) {
+      return file.arrayBuffer().catch(function () { return viaReader(file); });
+    }
+    return viaReader(file);
+  }
+  function viaReader(file) {
     return new Promise(function (res, rej) {
-      var u = URL.createObjectURL(file), im = new Image();
-      im.onload = function () { res(im); };
-      im.onerror = function () { rej(new Error("decode")); };
-      im.src = u;
+      var r = new FileReader();
+      r.onload = function () { res(r.result); };
+      r.onerror = function () { rej(new Error("read")); };
+      r.readAsArrayBuffer(file);
     });
   }
-  function looksBlank(c) {
+  function blankCheck(c) {
     try {
       var s = document.createElement("canvas");
       s.width = 24; s.height = 24;
@@ -588,75 +607,71 @@ PHOTO_FIX_JS = r"""(function () {
         var v = d[i] + d[i + 1] + d[i + 2];
         if (v < lowest) { lowest = v; }
       }
-      return lowest >= 750;  // every sampled pixel is (almost) pure white
-    } catch (e) { return false; }
+      return lowest >= 750;
+    } catch (e) { return true; }
   }
-  function render(src) {
-    var w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
-    if (!(w > 0 && h > 0)) { return null; }
-    var k = Math.min(1, MAX / Math.max(w, h));
-    var c = document.createElement("canvas");
-    c.width = Math.max(1, Math.round(w * k));
-    c.height = Math.max(1, Math.round(h * k));
-    var x = c.getContext("2d");
-    x.fillStyle = "#fff";
-    x.fillRect(0, 0, c.width, c.height);
-    x.drawImage(src, 0, 0, c.width, c.height);
-    return looksBlank(c) ? null : c;
+  function shrinkBig(blob) {
+    return new Promise(function (res) {
+      var u = URL.createObjectURL(blob), im = new Image();
+      im.onload = function () {
+        try {
+          var w = im.naturalWidth, h = im.naturalHeight;
+          var k = Math.min(1, MAX / Math.max(w, h));
+          var c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(w * k));
+          c.height = Math.max(1, Math.round(h * k));
+          var x = c.getContext("2d");
+          x.fillStyle = "#fff";
+          x.fillRect(0, 0, c.width, c.height);
+          x.drawImage(im, 0, 0, c.width, c.height);
+          if (blankCheck(c)) { res(null); return; }
+          c.toBlob(function (b) { res(b && b.size > 1500 ? b : null); }, "image/jpeg", 0.88);
+        } catch (e) { res(null); }
+      };
+      im.onerror = function () { res(null); };
+      im.src = u;
+    });
   }
-  function toCanvas(file) {
-    var loaders = [function () { return legacy(file); }];
-    if (window.createImageBitmap) {
-      loaders.push(function () { return createImageBitmap(file, { imageOrientation: "from-image" }); });
-      loaders.push(function () { return createImageBitmap(file); });
-    }
-    var i = 0;
-    function next() {
-      if (i >= loaders.length) { return Promise.resolve(null); }
-      return loaders[i++]().then(function (src) {
-        var c = null;
-        try { c = render(src); } catch (e) {}
-        try { if (src.close) { src.close(); } } catch (e) {}
-        return c || next();
-      }, next);
-    }
-    return next();
-  }
-  function shrink(file, i) {
+  function copyFile(file, i) {
     if (!isImg(file)) { return Promise.resolve(file); }
-    return toCanvas(file).then(function (c) {
-      if (!c) { return file; }  // could not decode safely: keep the original photo
-      return new Promise(function (res) {
-        c.toBlob(function (b) {
-          if (!b || b.size < 1500) { res(file); return; }
-          res(new File([b], "photo_" + Date.now() + "_" + i + ".jpg",
-            { type: "image/jpeg", lastModified: Date.now() }));
-        }, "image/jpeg", 0.88);
-      });
+    var ext = extOf(file);
+    return readBytes(file).then(function (buf) {
+      if (!buf || !buf.byteLength) { return file; }  // nothing could be read: keep the original
+      var blob = new Blob([buf], { type: TYPES[ext] || "image/jpeg" });
+      var stamp = Date.now() + "_" + i;
+      var plain = function (b, e, t) {
+        return new File([b], "photo_" + stamp + "." + e, { type: t, lastModified: Date.now() });
+      };
+      if (blob.size > BIG) {
+        return shrinkBig(blob).then(function (small) {
+          return small ? plain(small, "jpg", "image/jpeg") : plain(blob, ext, TYPES[ext] || "image/jpeg");
+        });
+      }
+      return plain(blob, ext, TYPES[ext] || "image/jpeg");
     }).catch(function () { return file; });
   }
   document.addEventListener("change", function (ev) {
     var t = ev.target;
-    if (!t || t.tagName !== "INPUT" || t.type !== "file" || t.__qaDone) { return; }
+    if (!t || t.tagName !== "INPUT" || t.type !== "file" || t.__qaBusy3) { return; }
     var list = Array.prototype.slice.call(t.files || []);
     if (!list.length || !list.some(isImg)) { return; }
     ev.stopImmediatePropagation();
     ev.preventDefault();
-    Promise.all(list.map(shrink)).then(function (out) {
+    Promise.all(list.map(copyFile)).then(function (out) {
       try {
         var dt = new DataTransfer();
         out.forEach(function (f) { dt.items.add(f); });
         t.files = dt.files;
       } catch (e) {}
-      t.__qaDone = true;
+      t.__qaBusy3 = true;
       t.dispatchEvent(new Event("change", { bubbles: true }));
-      t.__qaDone = false;
+      t.__qaBusy3 = false;
     });
   }, true);
 })();"""
 PHOTO_FIX_HTML = (
-    "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded2){"
-    "W.__qaPhotoFixLoaded2=true;var s=W.document.createElement('script');"
+    "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded3){"
+    "W.__qaPhotoFixLoaded3=true;var s=W.document.createElement('script');"
     "s.textContent=" + json.dumps(PHOTO_FIX_JS) + ";W.document.head.appendChild(s);}}"
     "catch(e){}</script>"
 )
