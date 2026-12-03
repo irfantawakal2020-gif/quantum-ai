@@ -376,7 +376,7 @@ PICKER_HTML = r"""<!DOCTYPE html>
 <div class="thumbs" id="thumbs"></div>
 <div id="msg"></div>
 <script>
-var MAX_SIDE = 2000, QUALITY = 0.9, MAX_PHOTOS = 10, BIG = 2.5 * 1024 * 1024;
+var MAX_SIDE = 2560, QUALITY = 0.93, MAX_PHOTOS = 10, BIG = 2.5 * 1024 * 1024;
 var isBridge = false;
 var photos = [];
 var msg = document.getElementById("msg");
@@ -624,7 +624,7 @@ PHOTO_FIX_JS = r"""(function () {
   if (window.__qaPhotoFix4) { return; }
   window.__qaPhotoFix4 = true;
   var BIG = 2.5 * 1024 * 1024;  // only photos above 2.5 MB are shrunk
-  var MAX = 2200, MAXN = 10;
+  var MAX = 2560, MAXN = 10;
   var TYPES = { jpg: 1, jpeg: 1, jpe: 1, jfif: 1, png: 1, webp: 1, gif: 1, bmp: 1,
     heic: 1, heif: 1, avif: 1, tif: 1, tiff: 1 };
   function isImg(f) {
@@ -682,7 +682,7 @@ PHOTO_FIX_JS = r"""(function () {
           x.fillStyle = "#fff";
           x.fillRect(0, 0, c.width, c.height);
           x.drawImage(im, 0, 0, c.width, c.height);
-          res(looksBlank(c) ? null : c.toDataURL("image/jpeg", 0.88));
+          res(looksBlank(c) ? null : c.toDataURL("image/jpeg", 0.93));
         } catch (e) { res(null); }
       };
       im.onerror = function () { res(null); };
@@ -2107,7 +2107,7 @@ def generate_image(prompt):
 
 
 # ---------- Photos: the user sends a picture, a vision model reads it ----------
-MAX_SIDE = 2000
+MAX_SIDE = 2560  # sharper photos for the vision model
 DEFAULT_IMAGE_QUESTION = (
     "اس تصویر کا تفصیل سے تجزیہ کرو اور بتاؤ اس میں کیا ہے۔ اگر اس میں کوئی "
     "سوال یا مسئلہ ہو تو اسے قدم بہ قدم حل کرو۔"
@@ -2184,6 +2184,22 @@ def sniff_image(data):
     return kind + ", " + str(len(data)) + " bytes, starts " + head[:8].hex()
 
 
+def encode_sharp_jpeg(photo):
+    """High-quality JPEG (full colour detail) that still stays under the vision size limit."""
+    quality = 95
+    while True:
+        out = io.BytesIO()
+        photo.save(out, "JPEG", quality=quality, subsampling=0, optimize=True)
+        data = out.getvalue()
+        if len(data) <= 2_800_000:  # base64 of this stays below the 4 MB request limit
+            return data
+        if quality > 82:
+            quality -= 5
+        else:
+            width, height = photo.size
+            photo = photo.resize((int(width * 0.85), int(height * 0.85)))
+
+
 def prepare_image(data):
     """Straightens (phone rotation), shrinks and re-encodes a photo as JPEG bytes."""
     last_error = ""
@@ -2205,11 +2221,15 @@ def prepare_image(data):
             if photo.mode.startswith("I") or photo.mode == "F":
                 photo = photo.convert("I").point(lambda v: v * (1 / 256)).convert("L")
             photo = photo.convert("RGB")
-            photo.thumbnail((MAX_SIDE, MAX_SIDE))
-            out = io.BytesIO()
-            photo.save(out, "JPEG", quality=90)
+            photo.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS, reducing_gap=None)
+            try:  # a little sharpening makes small handwriting easier to read
+                from PIL import ImageFilter
+
+                photo = photo.filter(ImageFilter.UnsharpMask(radius=1.4, percent=60, threshold=2))
+            except Exception:
+                pass
             LAST_IMAGE_PROBLEM[0] = ""
-            return out.getvalue()
+            return encode_sharp_jpeg(photo)
         except Exception as error:
             last_error = type(error).__name__ + ": " + str(error)[:80]
     LAST_IMAGE_PROBLEM[0] = sniff_image(data) + " | " + last_error
@@ -2220,10 +2240,8 @@ def rotate_jpeg(data, angle):
     try:
         from PIL import Image
 
-        photo = Image.open(io.BytesIO(data)).rotate(angle, expand=True)
-        out = io.BytesIO()
-        photo.save(out, "JPEG", quality=90)
-        return out.getvalue()
+        photo = Image.open(io.BytesIO(data)).rotate(angle, expand=True, resample=Image.BICUBIC)
+        return encode_sharp_jpeg(photo)
     except Exception:
         return None
 
