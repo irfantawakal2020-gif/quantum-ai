@@ -75,6 +75,18 @@ st.set_page_config(
     page_icon=logo_path or "🤖",
 )
 
+LIGHT_CSS = """
+<style>
+html { filter: invert(1) hue-rotate(180deg); }
+html img,
+html video,
+html canvas,
+[data-testid^="stChatMessageAvatar"]:not(:has(img)) {
+    filter: invert(1) hue-rotate(180deg);
+}
+</style>
+"""
+
 CSS = """
 <style>
 .stApp {
@@ -564,6 +576,15 @@ if photo_picker is not None:  # hidden copy of the picker: receives photos chose
                 pass
 with settings_menu():
     st.markdown("#### ⚙️ Settings")
+    try:
+        saved_look = st.query_params.get("look", "dark")
+    except Exception:
+        saved_look = "dark"
+    dark_mode = st.toggle(
+        "🌙 Dark mode (turn off for the white look)",
+        value=(saved_look != "light"),
+        key="dark_mode",
+    )
     mic_choice = st.radio(
         "🎤 Mic language",
         ["Auto", "English", "اردو"],
@@ -603,6 +624,15 @@ with settings_menu():
                 "or press the button." % len(pending_photos)
             )
             send_picked = st.button("📤 Send photo(s) now", key="picksend_%d" % picker_n)
+
+try:  # remember the look after a page refresh
+    wanted_look = "dark" if dark_mode else "light"
+    if st.query_params.get("look", "dark") != wanted_look:
+        st.query_params["look"] = wanted_look
+except Exception:
+    pass
+if not dark_mode:
+    st.markdown(LIGHT_CSS, unsafe_allow_html=True)
 
 UNLOCK_HTML = r"""
 <script>
