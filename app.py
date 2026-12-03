@@ -306,8 +306,7 @@ footer { visibility: hidden; }
 [data-testid="stChatMessage"] [data-testid="stVerticalBlock"] {
     min-width: 0;
     max-width: 100%;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
 }
 [data-testid="stChatMessage"] p,
 [data-testid="stChatMessage"] li,
@@ -315,20 +314,27 @@ footer { visibility: hidden; }
 [data-testid="stChatMessage"] h2,
 [data-testid="stChatMessage"] h3,
 [data-testid="stChatMessage"] h4 {
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
 }
 [data-testid="stChatMessage"] pre,
 [data-testid="stChatMessage"] pre code,
 [data-testid="stChatMessage"] code {
     white-space: pre-wrap !important;
-    word-break: break-word;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
 }
 [data-testid="stChatMessage"] table {
     display: block;
+    width: max-content;
     max-width: 100%;
     overflow-x: auto;
+}
+[data-testid="stChatMessage"] th,
+[data-testid="stChatMessage"] td {
+    min-width: 5.5em;
+    vertical-align: top;
+    white-space: normal;
+    overflow-wrap: normal;
+    word-break: normal;
 }
 [data-testid="stChatMessage"] img { max-width: 100%; height: auto; }
 [data-testid="stMarkdownContainer"] .katex { white-space: normal; }
