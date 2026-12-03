@@ -149,17 +149,21 @@ footer { visibility: hidden; }
     text-shadow: 0 0 16px rgba(109, 40, 217, 0.60);
 }
 [data-testid="stChatMessage"] {
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(160, 110, 255, 0.22);
-    border-radius: 20px 20px 20px 6px;
-    padding: 0.8rem 1rem;
-    max-width: 92%;
+    /* AI answers: plain text on the screen, no bubble (like ChatGPT / Gemini) */
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 0.4rem 0;
+    max-width: 100%;
     margin-right: auto;
 }
 [data-testid="stChatMessage"]:has(.qa-u) {
+    /* the user's own message keeps its bubble */
     flex-direction: row-reverse;
     width: fit-content;
     max-width: 85%;
+    padding: 0.8rem 1rem;
     margin-left: auto;
     margin-right: 0;
     background: linear-gradient(135deg, rgba(124, 58, 237, 0.5), rgba(76, 29, 149, 0.4));
