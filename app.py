@@ -29,7 +29,7 @@ AUDIO_MODEL = "whisper-large-v3"
 SMALL_MODEL = "openai/gpt-oss-20b"
 LOGO_FILE = "logo.png"
 MAX_HISTORY = 12
-MAX_IMAGES = 3
+MAX_IMAGES = 10  # photos per message
 
 ALLOWED_LANGS = ["english", "urdu", "hindi"]
 LANG_CODES = {"English": "en", "اردو": "ur"}
@@ -376,7 +376,7 @@ PICKER_HTML = r"""<!DOCTYPE html>
 <div class="thumbs" id="thumbs"></div>
 <div id="msg"></div>
 <script>
-var MAX_SIDE = 2000, QUALITY = 0.9, MAX_PHOTOS = 3, BIG = 8 * 1024 * 1024;
+var MAX_SIDE = 2000, QUALITY = 0.9, MAX_PHOTOS = 10, BIG = 2.5 * 1024 * 1024;
 var isBridge = false;
 var photos = [];
 var msg = document.getElementById("msg");
@@ -481,11 +481,12 @@ window.addEventListener("message", function (event) {
     isBridge = !!(d.args && d.args.bridge);
     if (isBridge) {
       document.body.style.display = "none";
-      try { window.parent.__qaBridgeReady = true; } catch (e) {}
+      try { window.parent.__qaBridgeReady = true; window.parent.__qaBridgeCount = photos.length; } catch (e) {}
     }
     resize();
   } else if (d.qaPhotos && isBridge) {
     d.qaPhotos.forEach(function (p) { if (photos.length < MAX_PHOTOS) { photos.push(p); } });
+    try { window.parent.__qaBridgeCount = photos.length; } catch (e) {}
     publish();
   }
 });
@@ -622,8 +623,8 @@ if speak_on:
 PHOTO_FIX_JS = r"""(function () {
   if (window.__qaPhotoFix4) { return; }
   window.__qaPhotoFix4 = true;
-  var BIG = 8 * 1024 * 1024;  // only photos above 8 MB are shrunk
-  var MAX = 2200, MAXN = 3;
+  var BIG = 2.5 * 1024 * 1024;  // only photos above 2.5 MB are shrunk
+  var MAX = 2200, MAXN = 10;
   var TYPES = { jpg: 1, jpeg: 1, jpe: 1, jfif: 1, png: 1, webp: 1, gif: 1, bmp: 1,
     heic: 1, heif: 1, avif: 1, tif: 1, tiff: 1 };
   function isImg(f) {
@@ -712,12 +713,20 @@ PHOTO_FIX_JS = r"""(function () {
     if (!imgs.length || !window.__qaBridgeReady) { return; }  // no bridge: normal upload
     ev.stopImmediatePropagation();
     ev.preventDefault();
+    var room = MAXN - (window.__qaBridgeCount || 0);
+    if (room <= 0) {
+      toast("Only " + MAXN + " photos at a time. Send these first.");
+      try { t.value = ""; } catch (e) {}
+      return;
+    }
+    var tooMany = imgs.length > room;
     toast("⏳ Adding photo...");
-    Promise.all(imgs.slice(0, MAXN).map(prep)).then(function (out) {
+    Promise.all(imgs.slice(0, room).map(prep)).then(function (out) {
       var ok = out.filter(Boolean);
       if (ok.length) {
         sendToBridge(ok);
-        toast("✅ " + ok.length + " photo(s) attached");
+        window.__qaBridgeCount = (window.__qaBridgeCount || 0) + ok.length;
+        toast(tooMany ? "✅ " + ok.length + " attached (max " + MAXN + " photos)" : "✅ " + ok.length + " photo(s) attached");
       } else {
         toast("⚠️ Could not read this photo");
       }
@@ -2337,8 +2346,14 @@ def image_block(limit=3500, fresh_reference=False):
                 "will use it, and ask for the next question."
             )
     if info:
+        sections = re.split(r"\n\n(?=PHOTO \d+:\n)", info)
+        total = limit
+        if len(sections) > 1:  # several photos: give each one a fair share of the text
+            total = min(9000, limit * 2)
+            share = max(500, total // len(sections))
+            info = "\n\n".join(s[:share] for s in sections)
         text += (
-            "\n\n=== LATEST PHOTO TRANSCRIPTION ===\n" + info[:limit]
+            "\n\n=== LATEST PHOTO TRANSCRIPTION ===\n" + info[:total]
             + "\n=== END LATEST PHOTO ==="
         )
     return text
