@@ -1387,6 +1387,15 @@ NO_DRAW = re.compile(
 )
 
 
+PHOTO_REF = re.compile(
+    r"(?i)(دی تھی|دی تھیں|دیں تھیں|دی ہیں|بھیجی|بھیجیں|پچھلی|پچھلے|پہلے والی|اوپر والی|"
+    r"ان\s*(?:\S+\s+){0,3}(?:تصویر|تصاویر|تصویریں|فوٹو)|اس\s*تصویر|یہ\s*تصاویر|"
+    r"تجزیہ|نظر\s*آ|کیا\s*لکھا|پڑھ|حل\s*کر|دیکھ|"
+    r"\b(previous|earlier|above|those|these photos|analy[sz]e|what do you see|"
+    r"read them|read it|solve|dekh\w*|di thi|di thin|bheji)\b)"
+)
+
+
 def is_image_request(text):
     """Cheap first check. The small model makes the final decision."""
     text = text or ""
@@ -2302,13 +2311,43 @@ def read_photo(data, question):
     return (best, "") if best else ("", error)
 
 
-def describe_images(images, question):
-    """Reads each photo separately (keeps every request under the token limit)."""
+def describe_images(images, question, on_progress=None):
+    """Reads each photo separately (keeps every request under the token limit).
+
+    Several photos are read at the same time, and the slow "retry rotated" step is
+    used only when there are 3 photos or fewer, so 10 photos do not take minutes."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    items = list(enumerate(images[:MAX_IMAGES], 1))
+    retry_rotated = len(items) <= 3
+
+    def work(data):
+        if retry_rotated:
+            return read_photo(data, question)
+        return vision_call(data, question)
+
+    results = {}
+    if items:
+        with ThreadPoolExecutor(max_workers=min(3, len(items))) as pool:
+            futures = {pool.submit(work, data): number for number, data in items}
+            done = 0
+            for future in as_completed(futures):
+                number = futures[future]
+                try:
+                    results[number] = future.result()
+                except Exception as error:
+                    results[number] = ("", str(error)[:100])
+                done += 1
+                if on_progress:
+                    try:
+                        on_progress(done, len(items))
+                    except Exception:
+                        pass
     parts, errors = [], []
-    for number, data in enumerate(images[:MAX_IMAGES], 1):
-        text, error = read_photo(data, question)
+    for number, _data in items:
+        text, error = results.get(number, ("", "no result"))
         if text:
-            parts.append(("PHOTO %d:\n" % number if len(images) > 1 else "") + text)
+            parts.append(("PHOTO %d:\n" % number if len(items) > 1 else "") + text)
         else:
             errors.append(error)
     if parts:
@@ -2731,6 +2770,19 @@ if prompt or camera_send or send_picked:
         )
     if (files or pending_photos) and not images:
         st.stop()
+    if not images and not files and not pending_photos and st.session_state.messages:
+        # The last message had photos that were never read (the run was stopped, for
+        # example because another message was sent meanwhile): read them now.
+        orphan = st.session_state.messages[-1]
+        if (
+            orphan.get("role") == "user"
+            and orphan.get("images")
+            and not orphan.get("described")
+            and user_text.strip()
+        ):
+            images = list(orphan["images"])[:MAX_IMAGES]
+            user_text = (orphan.get("content", "") + "\n" + user_text).strip()
+            st.session_state.messages.pop()
     if images and not user_text.strip():
         user_text = DEFAULT_IMAGE_QUESTION
 
@@ -2743,7 +2795,17 @@ if prompt or camera_send or send_picked:
     st.session_state.messages.append(new_message)
     show_message("user", user_text, user_images=images)
 
-    if is_image_request(user_text) and not find_youtube_id(user_text) and not images:
+    photo_followup = bool(
+        (st.session_state.get("image_info") or st.session_state.get("reference_info"))
+        and PHOTO_REF.search(user_text)
+        and not DRAW_WORDS.search(user_text)
+    )
+    if (
+        is_image_request(user_text)
+        and not photo_followup
+        and not find_youtube_id(user_text)
+        and not images
+    ):
         with st.chat_message("assistant", avatar=BOT_AVATAR):
             with st.spinner("🎨 تصویر بن رہی ہے..."):
                 kind, plan = make_image_plan(st.session_state.messages)
@@ -2827,10 +2889,17 @@ if prompt or camera_send or send_picked:
                     video_note = ""
                     image_note = ""
                     if images:
+                        status_slot = st.empty()
                         description, vision_error = describe_images(
-                            images, user_text
+                            images,
+                            user_text,
+                            on_progress=lambda done, total: status_slot.caption(
+                                "🖼️ Reading photos: %d of %d" % (done, total)
+                            ),
                         ) or ("", "no result")
+                        status_slot.empty()
                         if description:
+                            new_message["described"] = True
                             image_read = description
                             if PATTERN_WORDS.search(user_text):
                                 st.session_state.reference_info = description
