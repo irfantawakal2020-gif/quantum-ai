@@ -231,6 +231,16 @@ footer { visibility: hidden; }
     z-index: 1000000;
     width: auto !important;
 }
+.st-key-qa_bridge {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+}
 .st-key-qa_menu {
     position: fixed;
     top: 0.45rem;
@@ -366,7 +376,8 @@ PICKER_HTML = r"""<!DOCTYPE html>
 <div class="thumbs" id="thumbs"></div>
 <div id="msg"></div>
 <script>
-var MAX_SIDE = 2000, QUALITY = 0.9, MAX_PHOTOS = 3;
+var MAX_SIDE = 2000, QUALITY = 0.9, MAX_PHOTOS = 3, BIG = 8 * 1024 * 1024;
+var isBridge = false;
 var photos = [];
 var msg = document.getElementById("msg");
 var thumbs = document.getElementById("thumbs");
@@ -376,7 +387,7 @@ function post(type, extra) {
   window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, extra || {}), "*");
 }
 function resize() {
-  post("streamlit:setFrameHeight", { height: Math.max(64, document.documentElement.scrollHeight + 4) });
+  post("streamlit:setFrameHeight", { height: isBridge ? 1 : Math.max(64, document.documentElement.scrollHeight + 4) });
 }
 function publish() {
   post("streamlit:setComponentValue", { value: { photos: photos }, dataType: "json" });
@@ -392,28 +403,48 @@ function draw() {
   if (photos.length) { msg.textContent = "✅ " + photos.length + " photo(s) ready"; }
   resize();
 }
-async function toJpeg(file) {
-  var source;
+function readUrl(blob) {
+  return new Promise(function (resolve, reject) {
+    var r = new FileReader();
+    r.onload = function () { resolve(r.result); };
+    r.onerror = function () { reject(new Error("read")); };
+    r.readAsDataURL(blob);
+  });
+}
+function looksBlank(c) {
   try {
-    source = await createImageBitmap(file, { imageOrientation: "from-image" });
-  } catch (e) {
-    source = await new Promise(function (resolve, reject) {
-      var img = new Image();
-      img.onload = function () { resolve(img); };
-      img.onerror = reject;
-      img.src = URL.createObjectURL(file);
+    var s = document.createElement("canvas");
+    s.width = 24; s.height = 24;
+    var sx = s.getContext("2d");
+    sx.drawImage(c, 0, 0, 24, 24);
+    var d = sx.getImageData(0, 0, 24, 24).data, lowest = 765;
+    for (var i = 0; i < d.length; i += 4) {
+      var v = d[i] + d[i + 1] + d[i + 2];
+      if (v < lowest) { lowest = v; }
+    }
+    return lowest >= 750;
+  } catch (e) { return true; }
+}
+async function toJpeg(file) {
+  if (file.size <= BIG) { return await readUrl(file); }  // normal photos go as they are
+  try {
+    var img = await new Promise(function (resolve, reject) {
+      var im = new Image();
+      im.onload = function () { resolve(im); };
+      im.onerror = reject;
+      im.src = URL.createObjectURL(file);
     });
-  }
-  var w = source.width, h = source.height;
-  var scale = Math.min(1, MAX_SIDE / Math.max(w, h));
-  var canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(w * scale));
-  canvas.height = Math.max(1, Math.round(h * scale));
-  var ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", QUALITY);
+    var scale = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    var canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    var ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    if (!looksBlank(canvas)) { return canvas.toDataURL("image/jpeg", QUALITY); }
+  } catch (e) {}
+  return await readUrl(file);
 }
 async function handle(files) {
   msg.textContent = "⏳ Preparing the photo...";
@@ -444,7 +475,19 @@ clearBtn.addEventListener("click", function () {
   publish();
 });
 window.addEventListener("message", function (event) {
-  if (event.data && event.data.type === "streamlit:render") { resize(); }
+  var d = event.data;
+  if (!d) { return; }
+  if (d.type === "streamlit:render") {
+    isBridge = !!(d.args && d.args.bridge);
+    if (isBridge) {
+      document.body.style.display = "none";
+      try { window.parent.__qaBridgeReady = true; } catch (e) {}
+    }
+    resize();
+  } else if (d.qaPhotos && isBridge) {
+    d.qaPhotos.forEach(function (p) { if (photos.length < MAX_PHOTOS) { photos.push(p); } });
+    publish();
+  }
 });
 post("streamlit:componentReady", { apiVersion: 1 });
 resize();
@@ -493,6 +536,21 @@ def settings_menu():
 cam, cam_text, send_cam = None, "", False
 pending_photos = []
 send_picked = False
+if photo_picker is not None:  # hidden copy of the picker: receives photos chosen with the + button
+    try:
+        bridge_box = st.container(key="qa_bridge")
+    except TypeError:
+        bridge_box = st.container()
+    with bridge_box:
+        bridge_value = photo_picker(
+            key="bridge_%d" % st.session_state.get("picker_n", 0), default=None, bridge=True
+        )
+    if isinstance(bridge_value, dict):
+        for item in (bridge_value.get("photos") or [])[:MAX_IMAGES]:
+            try:
+                pending_photos.append(base64.b64decode(item["data"].split(",", 1)[1]))
+            except Exception:
+                pass
 with settings_menu():
     st.markdown("#### ⚙️ Settings")
     mic_choice = st.radio(
@@ -560,43 +618,42 @@ try {
 if speak_on:
     components.html(UNLOCK_HTML, height=0)
 
-# ---------- Phone photos: copy each photo into browser memory before upload (fixes red failed uploads) ----------
+# ---------- Phone photos: sent as plain base64 text so no upload filter can refuse them ----------
 PHOTO_FIX_JS = r"""(function () {
-  if (window.__qaPhotoFix3) { return; }
-  window.__qaPhotoFix3 = true;
+  if (window.__qaPhotoFix4) { return; }
+  window.__qaPhotoFix4 = true;
   var BIG = 8 * 1024 * 1024;  // only photos above 8 MB are shrunk
-  var MAX = 2200;
-  var TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", jpe: "image/jpeg", jfif: "image/jpeg",
-    png: "image/png", webp: "image/webp", gif: "image/gif", bmp: "image/bmp",
-    heic: "image/heic", heif: "image/heif", avif: "image/avif", tif: "image/tiff", tiff: "image/tiff" };
-  function extOf(f) {
-    var m = /\.([A-Za-z0-9]+)$/.exec(f.name || "");
-    var e = m ? m[1].toLowerCase() : "";
-    if (!TYPES[e]) {
-      var t = (f.type || "").toLowerCase();
-      e = t === "image/png" ? "png" : t === "image/webp" ? "webp" : t === "image/gif" ? "gif" :
-        t === "image/heic" ? "heic" : t === "image/heif" ? "heif" : "jpg";
-    }
-    return e;
-  }
+  var MAX = 2200, MAXN = 3;
+  var TYPES = { jpg: 1, jpeg: 1, jpe: 1, jfif: 1, png: 1, webp: 1, gif: 1, bmp: 1,
+    heic: 1, heif: 1, avif: 1, tif: 1, tiff: 1 };
   function isImg(f) {
-    return /^image\//.test(f.type || "") || TYPES[extOf(f)] && /\.[A-Za-z0-9]+$/.test(f.name || "");
+    var m = /\.([A-Za-z0-9]+)$/.exec(f.name || "");
+    return /^image\//.test(f.type || "") || (m && TYPES[m[1].toLowerCase()] === 1);
   }
-  function readBytes(file) {
-    if (file.arrayBuffer) {
-      return file.arrayBuffer().catch(function () { return viaReader(file); });
+  function toast(text) {
+    var d = document.getElementById("qa-toast");
+    if (!d) {
+      d = document.createElement("div");
+      d.id = "qa-toast";
+      d.style.cssText = "position:fixed;left:50%;bottom:120px;transform:translateX(-50%);" +
+        "background:#2a1f55;color:#fff;padding:10px 16px;border-radius:14px;z-index:2000000;" +
+        "font:15px sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.4);max-width:86vw;text-align:center";
+      document.body.appendChild(d);
     }
-    return viaReader(file);
+    d.textContent = text;
+    d.style.display = "block";
+    clearTimeout(d.__t);
+    d.__t = setTimeout(function () { d.style.display = "none"; }, 3200);
   }
-  function viaReader(file) {
+  function readUrl(blob) {
     return new Promise(function (res, rej) {
       var r = new FileReader();
       r.onload = function () { res(r.result); };
       r.onerror = function () { rej(new Error("read")); };
-      r.readAsArrayBuffer(file);
+      r.readAsDataURL(blob);
     });
   }
-  function blankCheck(c) {
+  function looksBlank(c) {
     try {
       var s = document.createElement("canvas");
       s.width = 24; s.height = 24;
@@ -610,9 +667,9 @@ PHOTO_FIX_JS = r"""(function () {
       return lowest >= 750;
     } catch (e) { return true; }
   }
-  function shrinkBig(blob) {
+  function shrinkBig(file) {
     return new Promise(function (res) {
-      var u = URL.createObjectURL(blob), im = new Image();
+      var u = URL.createObjectURL(file), im = new Image();
       im.onload = function () {
         try {
           var w = im.naturalWidth, h = im.naturalHeight;
@@ -624,54 +681,63 @@ PHOTO_FIX_JS = r"""(function () {
           x.fillStyle = "#fff";
           x.fillRect(0, 0, c.width, c.height);
           x.drawImage(im, 0, 0, c.width, c.height);
-          if (blankCheck(c)) { res(null); return; }
-          c.toBlob(function (b) { res(b && b.size > 1500 ? b : null); }, "image/jpeg", 0.88);
+          res(looksBlank(c) ? null : c.toDataURL("image/jpeg", 0.88));
         } catch (e) { res(null); }
       };
       im.onerror = function () { res(null); };
       im.src = u;
     });
   }
-  function copyFile(file, i) {
-    if (!isImg(file)) { return Promise.resolve(file); }
-    var ext = extOf(file);
-    return readBytes(file).then(function (buf) {
-      if (!buf || !buf.byteLength) { return file; }  // nothing could be read: keep the original
-      var blob = new Blob([buf], { type: TYPES[ext] || "image/jpeg" });
-      var stamp = Date.now() + "_" + i;
-      var plain = function (b, e, t) {
-        return new File([b], "photo_" + stamp + "." + e, { type: t, lastModified: Date.now() });
-      };
-      if (blob.size > BIG) {
-        return shrinkBig(blob).then(function (small) {
-          return small ? plain(small, "jpg", "image/jpeg") : plain(blob, ext, TYPES[ext] || "image/jpeg");
-        });
-      }
-      return plain(blob, ext, TYPES[ext] || "image/jpeg");
-    }).catch(function () { return file; });
+  function prep(file, i) {
+    var first = file.size > BIG ? shrinkBig(file) : Promise.resolve(null);
+    return first.then(function (small) {
+      return small || readUrl(file);
+    }).then(function (data) {
+      if (!data || data.length < 200) { return null; }
+      return { id: Date.now() + "-" + i, name: file.name || "photo", data: data };
+    }).catch(function () { return null; });
+  }
+  function sendToBridge(photos) {
+    var frames = document.querySelectorAll("iframe");
+    for (var i = 0; i < frames.length; i++) {
+      try { frames[i].contentWindow.postMessage({ qaPhotos: photos }, "*"); } catch (e) {}
+    }
   }
   document.addEventListener("change", function (ev) {
     var t = ev.target;
-    if (!t || t.tagName !== "INPUT" || t.type !== "file" || t.__qaBusy3) { return; }
+    if (!t || t.tagName !== "INPUT" || t.type !== "file" || t.__qaBusy4) { return; }
     var list = Array.prototype.slice.call(t.files || []);
-    if (!list.length || !list.some(isImg)) { return; }
+    var imgs = list.filter(isImg);
+    var others = list.filter(function (f) { return !isImg(f); });
+    if (!imgs.length || !window.__qaBridgeReady) { return; }  // no bridge: normal upload
     ev.stopImmediatePropagation();
     ev.preventDefault();
-    Promise.all(list.map(copyFile)).then(function (out) {
-      try {
-        var dt = new DataTransfer();
-        out.forEach(function (f) { dt.items.add(f); });
-        t.files = dt.files;
-      } catch (e) {}
-      t.__qaBusy3 = true;
-      t.dispatchEvent(new Event("change", { bubbles: true }));
-      t.__qaBusy3 = false;
+    toast("⏳ Adding photo...");
+    Promise.all(imgs.slice(0, MAXN).map(prep)).then(function (out) {
+      var ok = out.filter(Boolean);
+      if (ok.length) {
+        sendToBridge(ok);
+        toast("✅ " + ok.length + " photo(s) attached");
+      } else {
+        toast("⚠️ Could not read this photo");
+      }
+      try { t.value = ""; } catch (e) {}
+      if (others.length) {
+        try {
+          var dt = new DataTransfer();
+          others.forEach(function (f) { dt.items.add(f); });
+          t.files = dt.files;
+          t.__qaBusy4 = true;
+          t.dispatchEvent(new Event("change", { bubbles: true }));
+          t.__qaBusy4 = false;
+        } catch (e) {}
+      }
     });
   }, true);
 })();"""
 PHOTO_FIX_HTML = (
-    "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded3){"
-    "W.__qaPhotoFixLoaded3=true;var s=W.document.createElement('script');"
+    "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded4){"
+    "W.__qaPhotoFixLoaded4=true;var s=W.document.createElement('script');"
     "s.textContent=" + json.dumps(PHOTO_FIX_JS) + ";W.document.head.appendChild(s);}}"
     "catch(e){}</script>"
 )
@@ -2061,6 +2127,18 @@ UNCLEAR_WORDS = re.compile(
 )
 
 
+def upload_bytes(file):
+    """The bytes of an uploaded file. Photos sent as '.b64.txt' are decoded back first."""
+    data = file.getvalue()
+    name = (getattr(file, "name", "") or "").lower()
+    if name.endswith(".b64.txt"):
+        try:
+            return base64.b64decode(bytes(data).strip())
+        except Exception:
+            return data
+    return data
+
+
 LAST_IMAGE_PROBLEM = [""]
 
 
@@ -2614,7 +2692,7 @@ if prompt or camera_send or send_picked:
 
     failed = []
     for file in files[:MAX_IMAGES]:
-        prepared = prepare_image(file.getvalue())
+        prepared = prepare_image(upload_bytes(file))
         if prepared:
             images.append(prepared)
         else:
