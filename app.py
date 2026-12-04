@@ -783,6 +783,26 @@ PHOTO_FIX_JS = r"""(function () {
       }
     });
   }, true);
+
+  // Maths: remove any stray extra-tall thin line that a broken formula can draw
+  var sweepTimer = null;
+  function sweepMath() {
+    sweepTimer = null;
+    var formulas = document.querySelectorAll(".katex:not([data-qa-ok])");
+    for (var i = 0; i < formulas.length; i++) {
+      var all = formulas[i].querySelectorAll("*");
+      for (var j = 0; j < all.length; j++) {
+        var r = all[j].getBoundingClientRect();
+        if (r.height > 260 && r.width < 60) { all[j].style.display = "none"; }
+      }
+      formulas[i].setAttribute("data-qa-ok", "1");
+    }
+  }
+  try {
+    new MutationObserver(function () {
+      if (!sweepTimer) { sweepTimer = setTimeout(sweepMath, 400); }
+    }).observe(document.body, { childList: true, subtree: true });
+  } catch (e) {}
 })();"""
 PHOTO_FIX_HTML = (
     "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded4){"
