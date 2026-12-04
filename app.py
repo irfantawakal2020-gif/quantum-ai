@@ -401,6 +401,7 @@ PICKER_HTML = r"""<!DOCTYPE html>
 var MAX_SIDE = 2560, QUALITY = 0.93, MAX_PHOTOS = 10, BIG = 2.5 * 1024 * 1024;
 var isBridge = false;
 var photos = [];
+var video = null;
 var msg = document.getElementById("msg");
 var thumbs = document.getElementById("thumbs");
 var clearBtn = document.getElementById("clear");
@@ -412,7 +413,7 @@ function resize() {
   post("streamlit:setFrameHeight", { height: isBridge ? 1 : Math.max(64, document.documentElement.scrollHeight + 4) });
 }
 function publish() {
-  post("streamlit:setComponentValue", { value: { photos: photos }, dataType: "json" });
+  post("streamlit:setComponentValue", { value: { photos: photos, video: video }, dataType: "json" });
 }
 function draw() {
   thumbs.innerHTML = "";
@@ -506,6 +507,9 @@ window.addEventListener("message", function (event) {
       try { window.parent.__qaBridgeReady = true; window.parent.__qaBridgeCount = photos.length; } catch (e) {}
     }
     resize();
+  } else if (d.qaVideo && isBridge) {
+    video = d.qaVideo;
+    publish();
   } else if (d.qaPhotos && isBridge) {
     d.qaPhotos.forEach(function (p) { if (photos.length < MAX_PHOTOS) { photos.push(p); } });
     try { window.parent.__qaBridgeCount = photos.length; } catch (e) {}
@@ -558,7 +562,9 @@ def settings_menu():
 
 cam, cam_text, send_cam = None, "", False
 pending_photos = []
+clip_raw = None
 send_picked = False
+send_clip = False
 if photo_picker is not None:  # hidden copy of the picker: receives photos chosen with the + button
     try:
         bridge_box = st.container(key="qa_bridge")
@@ -574,6 +580,8 @@ if photo_picker is not None:  # hidden copy of the picker: receives photos chose
                 pending_photos.append(base64.b64decode(item["data"].split(",", 1)[1]))
             except Exception:
                 pass
+        if isinstance(bridge_value.get("video"), dict) and bridge_value["video"].get("frames"):
+            clip_raw = bridge_value["video"]
 with settings_menu():
     st.markdown("#### ⚙️ Settings")
     try:
@@ -744,24 +752,144 @@ PHOTO_FIX_JS = r"""(function () {
       try { frames[i].contentWindow.postMessage({ qaPhotos: photos }, "*"); } catch (e) {}
     }
   }
-  document.addEventListener("change", function (ev) {
-    var t = ev.target;
-    if (!t || t.tagName !== "INPUT" || t.type !== "file" || t.__qaBusy4) { return; }
-    var list = Array.prototype.slice.call(t.files || []);
-    var imgs = list.filter(isImg);
-    var others = list.filter(function (f) { return !isImg(f); });
-    if (!imgs.length || !window.__qaBridgeReady) { return; }  // no bridge: normal upload
-    ev.stopImmediatePropagation();
-    ev.preventDefault();
+  // ---------- Video: take frames + sound inside the phone, send only those ----------
+  function isVideo(f) {
+    var m = /\.([A-Za-z0-9]+)$/.exec(f.name || "");
+    return /^video\//.test(f.type || "") ||
+      !!(m && /^(mp4|mov|m4v|webm|3gp|3gpp|mkv|avi)$/i.test(m[1]));
+  }
+  function waitFor(target, okEvent, ms) {
+    return new Promise(function (res) {
+      var done = false;
+      function fin(ok) {
+        if (done) { return; }
+        done = true;
+        target.removeEventListener(okEvent, onOk);
+        res(ok);
+      }
+      function onOk() { fin(true); }
+      target.addEventListener(okEvent, onOk);
+      setTimeout(function () { fin(false); }, ms);
+    });
+  }
+  function seekTo(v, t) {
+    var p = waitFor(v, "seeked", 6000);
+    try { v.currentTime = t; } catch (e) { return Promise.resolve(false); }
+    return p;
+  }
+  function grabFrames(file) {
+    var url = URL.createObjectURL(file);
+    var v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    v.src = url;
+    var failed = false;
+    v.onerror = function () { failed = true; };
+    return waitFor(v, "loadedmetadata", 15000).then(function (ok) {
+      var dur = v.duration;
+      if (!ok || failed || !isFinite(dur) || dur <= 0 || !v.videoWidth) {
+        return { error: "This browser cannot open this video format." };
+      }
+      var n = Math.max(6, Math.min(10, Math.round(dur / 8)));
+      var scale = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+      var w = Math.max(1, Math.round(v.videoWidth * scale));
+      var h = Math.max(1, Math.round(v.videoHeight * scale));
+      var frames = [], i = 0, blanks = 0;
+      function next() {
+        if (i >= n) {
+          if (!frames.length) {
+            return { error: blanks ? "The browser could not draw the video frames." :
+              "No frames could be read from this video." };
+          }
+          return { duration: dur, frames: frames };
+        }
+        var t = Math.min(dur - 0.05, dur * (i + 0.5) / n);
+        i++;
+        toast("🎞️ Reading video: frame " + i + " of " + n);
+        return seekTo(v, t).then(function () {
+          try {
+            var c = document.createElement("canvas");
+            c.width = w; c.height = h;
+            c.getContext("2d").drawImage(v, 0, 0, w, h);
+            if (looksBlank(c)) { blanks++; } else {
+              frames.push({ t: Math.round(t * 10) / 10, data: c.toDataURL("image/jpeg", 0.82) });
+            }
+          } catch (e) { blanks++; }
+          return next();
+        });
+      }
+      return Promise.resolve(next());
+    }).then(function (r) { try { URL.revokeObjectURL(url); } catch (e) {} return r; });
+  }
+  function toWav(f32) {
+    var n = f32.length, buf = new ArrayBuffer(44 + n * 2), dv = new DataView(buf);
+    function w(o, s) { for (var i = 0; i < s.length; i++) { dv.setUint8(o + i, s.charCodeAt(i)); } }
+    w(0, "RIFF"); dv.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true);
+    dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, "data"); dv.setUint32(40, n * 2, true);
+    for (var i = 0; i < n; i++) {
+      var s = Math.max(-1, Math.min(1, f32[i]));
+      dv.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return buf;
+  }
+  function grabAudio(file) {
+    if (file.size > 100 * 1024 * 1024) { return Promise.resolve({ note: "sound skipped: file too large" }); }
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    var Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!Ctx || !Off) { return Promise.resolve({ note: "sound not supported here" }); }
+    return file.arrayBuffer().then(function (buf) {
+      var ctx = new Ctx();
+      return new Promise(function (res, rej) {
+        var p = ctx.decodeAudioData(buf, res, rej);
+        if (p && p.catch) { p.catch(rej); }
+      }).then(function (audio) {
+        try { ctx.close(); } catch (e) {}
+        var secs = Math.min(audio.duration, 480);  // first 8 minutes
+        var off = new Off(1, Math.max(1, Math.ceil(secs * 16000)), 16000);
+        var src = off.createBufferSource();
+        src.buffer = audio;
+        src.connect(off.destination);
+        src.start(0);
+        return off.startRendering();
+      });
+    }).then(function (rendered) {
+      var pcm = rendered.getChannelData(0), peak = 0;
+      for (var i = 0; i < pcm.length; i += 40) { var a = Math.abs(pcm[i]); if (a > peak) { peak = a; } }
+      if (peak < 0.004) { return { note: "no sound in this video" }; }
+      return readUrl(new Blob([toWav(pcm)], { type: "audio/wav" })).then(function (u) {
+        return { audio: u, audioSeconds: Math.round(pcm.length / 16000) };
+      });
+    }).catch(function () { return { note: "sound could not be read" }; });
+  }
+  function readVideo(file) {
+    return grabFrames(file).then(function (r) {
+      if (r.error) { return r; }
+      toast("🔊 Reading the sound...");
+      return grabAudio(file).then(function (a) {
+        return { name: file.name || "video", duration: r.duration, frames: r.frames,
+          audio: a.audio || null, audioNote: a.note || "" };
+      });
+    });
+  }
+
+  function sendVideoToBridge(video) {
+    var frames = document.querySelectorAll("iframe");
+    for (var i = 0; i < frames.length; i++) {
+      try { frames[i].contentWindow.postMessage({ qaVideo: video }, "*"); } catch (e) {}
+    }
+  }
+  function addPhotos(imgs) {
     var room = MAXN - (window.__qaBridgeCount || 0);
     if (room <= 0) {
       toast("Only " + MAXN + " photos at a time. Send these first.");
-      try { t.value = ""; } catch (e) {}
-      return;
+      return Promise.resolve();
     }
     var tooMany = imgs.length > room;
     toast("⏳ Adding photo...");
-    Promise.all(imgs.slice(0, room).map(prep)).then(function (out) {
+    return Promise.all(imgs.slice(0, room).map(prep)).then(function (out) {
       var ok = out.filter(Boolean);
       if (ok.length) {
         sendToBridge(ok);
@@ -770,6 +898,31 @@ PHOTO_FIX_JS = r"""(function () {
       } else {
         toast("⚠️ Could not read this photo");
       }
+    });
+  }
+  function addVideo(file) {
+    toast("🎞️ Reading video...");
+    return readVideo(file).then(function (r) {
+      if (r.error) { toast("⚠️ " + r.error); return; }
+      sendVideoToBridge(r);
+      var extra = r.audio ? ", with sound" : (r.audioNote ? ", " + r.audioNote : "");
+      toast("✅ Video attached (" + r.frames.length + " frames" + extra + ")");
+    }).catch(function () { toast("⚠️ Could not read this video"); });
+  }
+  document.addEventListener("change", function (ev) {
+    var t = ev.target;
+    if (!t || t.tagName !== "INPUT" || t.type !== "file" || t.__qaBusy4) { return; }
+    var list = Array.prototype.slice.call(t.files || []);
+    var vids = list.filter(isVideo);
+    var imgs = list.filter(function (f) { return !isVideo(f) && isImg(f); });
+    var others = list.filter(function (f) { return !isVideo(f) && !isImg(f); });
+    if ((!imgs.length && !vids.length) || !window.__qaBridgeReady) { return; }  // no bridge: normal upload
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    var jobs = [];
+    if (vids.length) { jobs.push(addVideo(vids[0])); }
+    if (imgs.length) { jobs.push(addPhotos(imgs)); }
+    Promise.all(jobs).then(function () {
       try { t.value = ""; } catch (e) {}
       if (others.length) {
         try {
@@ -2310,12 +2463,29 @@ def unclear_score(text):
     return len(UNCLEAR_WORDS.findall(text or ""))
 
 
-def vision_call(image, question):
+VIDEO_FRAME_PROMPT = (
+    "This image is ONE FRAME taken from a video the user uploaded. Describe what is "
+    "visible in detail: the scene and place; people (how many, clothing, actions, "
+    "expressions; never identify anyone from their face); objects; movement or "
+    "activity; any text, subtitles, slides, signs, screen contents or numbers "
+    "(transcribe them exactly); charts or diagrams. Write [unclear] for anything you "
+    "cannot see clearly and never guess."
+)
+
+
+def vision_call(image, question, kind="photo"):
     """One request with one photo. Returns (text, error)."""
+    if kind == "video":
+        prompt_text = (
+            "Context from the user (for focus only, do not answer it): "
+            + (question or "")[:400] + "\n\n" + VIDEO_FRAME_PROMPT
+        )
+    else:
+        prompt_text = None
     content = [
         {
             "type": "text",
-            "text": (
+            "text": prompt_text or (
                 "Context from the user (for focus only, do not answer it): "
                 + (question or "")[:400] + "\n\n"
                 "Your job is to READ this photo as accurately as possible. The photo "
@@ -2389,7 +2559,7 @@ def read_photo(data, question):
     return (best, "") if best else ("", error)
 
 
-def describe_images(images, question, on_progress=None):
+def describe_images(images, question, on_progress=None, labels=None, kind="photo"):
     """Reads each photo separately (keeps every request under the token limit).
 
     Several photos are read at the same time, and the slow "retry rotated" step is
@@ -2397,9 +2567,11 @@ def describe_images(images, question, on_progress=None):
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     items = list(enumerate(images[:MAX_IMAGES], 1))
-    retry_rotated = len(items) <= 3
+    retry_rotated = len(items) <= 3 and kind == "photo"
 
     def work(data):
+        if kind == "video":
+            return vision_call(data, question, "video")
         if retry_rotated:
             return read_photo(data, question)
         return vision_call(data, question)
@@ -2424,7 +2596,9 @@ def describe_images(images, question, on_progress=None):
     parts, errors = [], []
     for number, _data in items:
         text, error = results.get(number, ("", "no result"))
-        if text:
+        if text and labels and number <= len(labels):
+            parts.append("FRAME at %s:\n" % labels[number - 1] + text)
+        elif text:
             parts.append(("PHOTO %d:\n" % number if len(items) > 1 else "") + text)
         else:
             errors.append(error)
@@ -2762,6 +2936,87 @@ def transcribe(audio_bytes):
     return text
 
 
+DEFAULT_VIDEO_QUESTION = (
+    "اس ویڈیو کو غور سے دیکھیں اور سنیں، اور اردو میں تفصیل سے بتائیں کہ اس میں "
+    "کیا ہو رہا ہے۔ وقت کے ساتھ ترتیب وار بتائیں، اور جو بولا گیا ہے وہ بھی۔"
+)
+
+
+def fmt_time(seconds):
+    seconds = max(0, int(round(float(seconds or 0))))
+    return "%d:%02d" % (seconds // 60, seconds % 60)
+
+
+def decode_clip(raw):
+    """Frames (JPEG bytes), their time labels and the sound (WAV bytes) of an uploaded video."""
+    frames, labels = [], []
+    for item in (raw.get("frames") or [])[:MAX_IMAGES]:
+        try:
+            frames.append(base64.b64decode(item["data"].split(",", 1)[1]))
+            labels.append(fmt_time(item.get("t", 0)))
+        except Exception:
+            pass
+    audio = None
+    if raw.get("audio"):
+        try:
+            audio = base64.b64decode(raw["audio"].split(",", 1)[1])
+        except Exception:
+            audio = None
+    try:
+        duration = float(raw.get("duration") or 0)
+    except Exception:
+        duration = 0.0
+    return {
+        "name": str(raw.get("name") or "video")[:80],
+        "duration": duration,
+        "frames": frames,
+        "labels": labels,
+        "audio": audio,
+        "audio_note": str(raw.get("audioNote") or ""),
+    }
+
+
+def transcribe_clip(audio_bytes):
+    """Speech of a video's sound track. Returns (text, error)."""
+    try:
+        options = {}
+        code = LANG_CODES.get(mic_choice)
+        if code:
+            options["language"] = code
+        result = client.audio.transcriptions.create(
+            model=AUDIO_MODEL,
+            file=("video.wav", audio_bytes),
+            response_format="verbose_json",
+            temperature=0,
+            **options,
+        )
+        return (result.text or "").strip(), ""
+    except Exception as error:
+        return "", str(error)[:120]
+
+
+def clip_block(limit):
+    """The analysis of the uploaded video, attached to the user's message."""
+    text = st.session_state.get("clip_text", "")
+    if not text:
+        return ""
+    return (
+        "The user uploaded a VIDEO file (" + st.session_state.get("clip_name", "video")
+        + "). It was analysed in two parts: a vision model described frames taken at "
+        "evenly spaced times, and the sound was turned into text by speech "
+        "recognition. You DO have this analysis, so use it.\n\n"
+        "=== VIDEO ANALYSIS START ===\n" + text[:limit] + "\n=== VIDEO ANALYSIS END ===\n\n"
+        "Rules: Answer from this analysis and give full details. For a question about "
+        "a moment (for example 'at 0:30'), use the nearest frames and the speech around "
+        "that time. You saw only some frames, not every second: if asked about something "
+        "between frames, say it was not captured. Never identify real people from their "
+        "faces. Names in the speech text may be misheard: keep them as written and say "
+        "so if one looks wrong. If the user gave no real question, write a detailed "
+        "timeline of the video in Urdu script (what is seen and what is said, with "
+        "times). Do not invent things that are not in the analysis."
+    )
+
+
 def show_message(role, text, image=None, key=0, svg=None, explanation=None,
                  photos=None, sources=None, user_images=None):
     avatar = USER_AVATAR if role == "user" else BOT_AVATAR
@@ -2795,6 +3050,7 @@ if st.session_state.messages:
     if st.button("🗑️ New chat"):
         st.session_state.messages = []
         for key in ("video_id", "video_text", "video_title", "image_info",
+                    "clip_text", "clip_name",
                     "reference_info", "reference_task", "chat_summary", "summary_upto"):
             st.session_state.pop(key, None)
         st.rerun()
@@ -2818,11 +3074,26 @@ for index, message in enumerate(st.session_state.messages):
         message.get("images"),
     )
 
-if pending_photos:
-    st.caption(
-        "📎 %d photo(s) attached. Type your question below and send." % len(pending_photos)
-    )
-    if st.button("🗑️ Remove photo(s)", key="rmphotos_%d" % st.session_state.get("picker_n", 0)):
+if pending_photos or clip_raw:
+    notes = []
+    if pending_photos:
+        notes.append("📎 %d photo(s)" % len(pending_photos))
+    if clip_raw:
+        notes.append(
+            "🎞️ video %s (%s, %d frames%s)"
+            % (
+                str(clip_raw.get("name") or "")[:30],
+                fmt_time(clip_raw.get("duration", 0)),
+                len(clip_raw.get("frames") or []),
+                ", with sound" if clip_raw.get("audio") else "",
+            )
+        )
+    st.caption(" + ".join(notes) + " attached. Type your question below and send.")
+    if clip_raw:
+        send_clip = st.button(
+            "▶️ Analyze the video now", key="clipsend_%d" % st.session_state.get("picker_n", 0)
+        )
+    if st.button("🗑️ Remove attached", key="rmphotos_%d" % st.session_state.get("picker_n", 0)):
         st.session_state.picker_n = st.session_state.get("picker_n", 0) + 1
         st.rerun()
 
@@ -2840,7 +3111,7 @@ except TypeError:
 
 camera_send = bool(send_cam and cam is not None)
 
-if prompt or camera_send or send_picked:
+if prompt or camera_send or send_picked or send_clip:
     user_text = (prompt.text if prompt else "") or ""
     files = list(getattr(prompt, "files", None) or []) if prompt else []
     images = []
@@ -2881,7 +3152,13 @@ if prompt or camera_send or send_picked:
             images.append(prepared)
         else:
             failed.append("photo [" + LAST_IMAGE_PROBLEM[0] + "]")
-    if pending_photos:
+    clip = None
+    if clip_raw:
+        clip = decode_clip(clip_raw)
+        if not clip["frames"]:
+            clip = None
+            st.warning("ویڈیو کے فریم نہیں پڑھے جا سکے۔ کوئی اور ویڈیو آزمائیں۔")
+    if pending_photos or clip_raw:
         st.session_state.picker_n = st.session_state.get("picker_n", 0) + 1
     if len(files) > MAX_IMAGES:
         st.info("ایک وقت میں صرف پہلی %d تصاویر استعمال ہوتی ہیں۔" % MAX_IMAGES)
@@ -2890,9 +3167,9 @@ if prompt or camera_send or send_picked:
             "یہ فائلیں تصویر کے طور پر نہیں کھل سکیں: " + "، ".join(failed)
             + "۔ اگر یہ آئی فون کی HEIC تصویر ہے تو اسے jpg میں بدل کر بھیجیں۔"
         )
-    if (files or pending_photos) and not images:
+    if (files or pending_photos) and not images and not clip:
         st.stop()
-    if not images and not files and not pending_photos and st.session_state.messages:
+    if not images and not clip and not files and not pending_photos and st.session_state.messages:
         # The last message had photos that were never read (the run was stopped, for
         # example because another message was sent meanwhile): read them now.
         orphan = st.session_state.messages[-1]
@@ -2907,18 +3184,31 @@ if prompt or camera_send or send_picked:
             st.session_state.messages.pop()
     if images and not user_text.strip():
         user_text = DEFAULT_IMAGE_QUESTION
+    if clip and not user_text.strip():
+        user_text = DEFAULT_VIDEO_QUESTION
 
     if not user_text.strip():
         st.stop()
 
     new_message = {"role": "user", "content": user_text}
-    if images:
-        new_message["images"] = images
+    shown_images = list(images)
+    if clip:
+        new_message["content"] = (
+            user_text + "\n\n🎞️ " + clip["name"] + " (" + fmt_time(clip["duration"]) + ")"
+        )
+        shown_images = images + clip["frames"][:1]
+        new_message["described"] = True  # the video is read in this same run
+    if shown_images:
+        new_message["images"] = shown_images
     st.session_state.messages.append(new_message)
-    show_message("user", user_text, user_images=images)
+    show_message("user", new_message["content"], user_images=shown_images)
 
     photo_followup = bool(
-        (st.session_state.get("image_info") or st.session_state.get("reference_info"))
+        (
+            st.session_state.get("image_info")
+            or st.session_state.get("reference_info")
+            or st.session_state.get("clip_text")
+        )
         and PHOTO_REF.search(user_text)
         and not DRAW_WORDS.search(user_text)
     )
@@ -2927,6 +3217,7 @@ if prompt or camera_send or send_picked:
         and not photo_followup
         and not find_youtube_id(user_text)
         and not images
+        and not clip
     ):
         with st.chat_message("assistant", avatar=BOT_AVATAR):
             with st.spinner("🎨 تصویر بن رہی ہے..."):
@@ -3010,6 +3301,48 @@ if prompt or camera_send or send_picked:
                     extra = ""
                     video_note = ""
                     image_note = ""
+                    if clip:
+                        clip_slot = st.empty()
+                        frame_text, frame_err = describe_images(
+                            clip["frames"],
+                            user_text,
+                            on_progress=lambda done, total: clip_slot.caption(
+                                "🎞️ Looking at video frames: %d of %d" % (done, total)
+                            ),
+                            labels=clip["labels"],
+                            kind="video",
+                        ) or ("", "no result")
+                        spoken_text, speech_err = "", ""
+                        if clip["audio"]:
+                            clip_slot.caption("🔊 Listening to the sound...")
+                            spoken_text, speech_err = transcribe_clip(clip["audio"])
+                        clip_slot.empty()
+                        if frame_text or spoken_text:
+                            sections = re.split(r"\n\n(?=FRAME at )", frame_text)
+                            frame_text = "\n\n".join(s[:700] for s in sections)
+                            parts = ["VIDEO FILE: %s, length %s" % (clip["name"], fmt_time(clip["duration"]))]
+                            if frame_text:
+                                parts.append("WHAT IS SEEN (frames at these times):\n" + frame_text)
+                            if spoken_text:
+                                parts.append("WHAT IS HEARD (speech in the video):\n" + spoken_text[:4500])
+                            else:
+                                parts.append(
+                                    "WHAT IS HEARD: no speech text ("
+                                    + (speech_err or clip["audio_note"] or "no sound")
+                                    + ")."
+                                )
+                            st.session_state.clip_text = "\n\n".join(parts)
+                            st.session_state.clip_name = clip["name"]
+                            video_note = "🎞️ Video analyzed (%d frames%s)" % (
+                                len(clip["frames"]), ", with speech" if spoken_text else ""
+                            )
+                        else:
+                            st.session_state.pop("clip_text", None)
+                            video_note = "⚠️ Video analysis failed: " + frame_err
+                            extra += (
+                                "\n\nThe user sent a video but it could not be analyzed. "
+                                "Do NOT guess what it shows; tell the user honestly."
+                            )
                     if images:
                         status_slot = st.empty()
                         description, vision_error = describe_images(
@@ -3054,7 +3387,11 @@ if prompt or camera_send or send_picked:
                             video_note = "🎬 YouTube transcript loaded"
                         else:
                             video_note = "⚠️ YouTube transcript failed: " + yt_err
-                    if vid or images:
+                    clip_followup = bool(
+                        st.session_state.get("clip_text")
+                        and re.search(r"(?i)video|ویڈیو|clip|frame|فریم|کلپ", user_text)
+                    )
+                    if vid or images or clip or clip_followup:
                         plan, qwarn = None, ""
                     else:
                         plan, qwarn = make_search_plan(st.session_state.messages) or (
@@ -3096,12 +3433,14 @@ if prompt or camera_send or send_picked:
                             "contains. Tell the user honestly that you could not "
                             "read this video."
                         )
-                    if not query and not qwarn and not vid and not images:
+                    if not query and not qwarn and not vid and not images and not clip:
                         search_note = "ℹ️ No web search for this question"
                     search_note = (
                         video_note + "  " + image_note + "  " + qwarn + "  " + search_note
                     ).strip()
-                    has_video = bool(st.session_state.get("video_text"))
+                    has_video = bool(
+                        st.session_state.get("video_text") or st.session_state.get("clip_text")
+                    )
                     history_chars = (
                         HISTORY_CHARS_WITH_VIDEO if has_video else HISTORY_CHARS
                     )
@@ -3121,7 +3460,12 @@ if prompt or camera_send or send_picked:
                             3500 if video_limit >= VIDEO_CTX_CHARS else 1500,
                             fresh_reference,
                         )
-                        prefix = "\n\n".join(t for t in (video_text, image_text) if t)
+                        clip_text = clip_block(
+                            9000 if video_limit >= VIDEO_CTX_CHARS else 1800
+                        )
+                        prefix = "\n\n".join(
+                            t for t in (video_text, clip_text, image_text) if t
+                        )
                         if prefix and history:
                             last = history[-1]
                             history[-1] = {
