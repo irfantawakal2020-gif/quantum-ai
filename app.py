@@ -2533,10 +2533,54 @@ if (synth && (synth.speaking || synth.pending)) {
 """
 
 
+def speech_clean(text):
+    """Turns a markdown answer into plain sentences that are comfortable to hear:
+    no table lines (---), symbols, links, code, emojis or formatting marks."""
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)  # code blocks
+    text = re.sub(r"\$\$.*?\$\$", " ", text, flags=re.S)  # display maths
+    text = re.sub(r"\$[^$\n]*\$", " ", text)  # inline maths
+    text = re.sub(r"<[^>]+>", " ", text)  # html tags
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)  # images
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)  # [text](link) -> text
+    text = re.sub(r"https?://\S+|www\.\S+", " ", text)  # bare links
+    text = re.sub(r"\[\d{1,3}\]", " ", text)  # citation numbers like [1]
+    # every kind of long dash / line character becomes a plain "-" first
+    text = re.sub("[\u2010-\u2015\u2212\u2500-\u257f\u2043]", "-", text)
+    text = re.sub(r"(?:-+>|=+>|[→⇒➔➜➡▶►→])", ", ", text)  # arrows
+    text = re.sub(r"[“”«»„‟\"]", "", text)  # quotation marks are not spoken
+    text = text.replace("&", " and ")
+    lines = []
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        if re.fullmatch(r"[\s|:\-+=_*~#>]+", line):  # table separators, rules (---, ***)
+            continue
+        if line.startswith("|") or line.count("|") >= 2:  # table row -> comma separated
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            # empty cells and cells holding only a dash or symbol are not read at all
+            line = ", ".join(c for c in cells if re.search(r"\w", c))
+        line = re.sub(r"^\s*(?:[#>]+|[-*+•]\s)\s*", "", line)  # headings, quotes, bullets
+        line = re.sub(r"[*_`~^|\\]+", "", line)  # bold, italic, code marks
+        line = re.sub(r"[-=_~*#]{2,}", " ", line)  # leftover dash runs
+        line = re.sub(r"(?<=\d)\s*-\s*(?=\d)", " to ", line)  # 10-20 -> 10 to 20
+        # symbols standing alone (a lone dash, bullet, slash, bar) are never spoken
+        line = re.sub(r"(?<!\w)[-_=~*#|/\\<>•·●○■□▪▫◆◇★☆+]+(?!\w)", " ", line)
+        line = re.sub(r"(?:\s*,){2,}", ",", line)
+        line = re.sub(
+            "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200d]", "", line
+        )  # emojis and pictograms
+        line = re.sub(r"\s+", " ", line).strip(" ,")
+        if not re.search(r"\w", line):
+            continue
+        if not re.search(r"[.!?:;؟۔]$", line):
+            line += "."
+        lines.append(line)
+    return " ".join(lines)
+
+
 def speak_html(text):
-    clean = re.sub(r"\$\$.*?\$\$", " ", text, flags=re.S)
-    clean = re.sub(r"\$[^$]*\$", " ", clean)
-    clean = re.sub(r"[*#`_>~\[\]]", "", clean)
+    clean = speech_clean(text)
     clean = clean[:2500]
     payload = json.dumps(clean).replace("</", "<\\/")
     return SPEAK_TEMPLATE.replace("__TEXT__", payload)
