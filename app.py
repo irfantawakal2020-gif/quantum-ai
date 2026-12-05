@@ -809,11 +809,51 @@ PHOTO_FIX_JS = r"""(function () {
       if (!ok || failed || !isFinite(dur) || dur <= 0 || !v.videoWidth) {
         return { error: "This browser cannot open this video format." };
       }
-      var n = Math.max(6, Math.min(10, Math.round(dur / 8)));
-      var scale = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+      var n = dur <= 6 ? 4 : dur <= 15 ? 5 : dur <= 40 ? 6 : dur <= 90 ? 8 : 10;
+      var scale = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight));
       var w = Math.max(1, Math.round(v.videoWidth * scale));
       var h = Math.max(1, Math.round(v.videoHeight * scale));
       var frames = [], i = 0, blanks = 0;
+      var step = Math.min(0.25, dur / (n * 4));
+      function sharp(c) {  // how much fine detail the frame has (blurred frames score low)
+        var s = document.createElement("canvas");
+        s.width = 320;
+        s.height = Math.max(1, Math.round(320 * c.height / c.width));
+        var sx = s.getContext("2d");
+        sx.drawImage(c, 0, 0, s.width, s.height);
+        var d = sx.getImageData(0, 0, s.width, s.height).data, W = s.width, H = s.height, sum = 0;
+        function lum(k) { return d[k] * 0.3 + d[k + 1] * 0.59 + d[k + 2] * 0.11; }
+        for (var y = 1; y < H; y++) {
+          for (var x = 1; x < W; x++) {
+            var k = (y * W + x) * 4, l = lum(k);
+            sum += Math.abs(l - lum(k - 4)) + Math.abs(l - lum(k - W * 4));
+          }
+        }
+        return sum / (W * H);
+      }
+      function bestAround(t) {  // the sharpest of three nearby moments
+        var times = [t, Math.max(0, t - step), Math.min(dur - 0.05, t + step)];
+        var best = null, k = 0;
+        function one() {
+          if (k >= times.length) { return Promise.resolve(best); }
+          var tt = times[k++];
+          return seekTo(v, tt).then(function () {
+            try {
+              var c = document.createElement("canvas");
+              c.width = w; c.height = h;
+              c.getContext("2d").drawImage(v, 0, 0, w, h);
+              if (looksBlank(c)) { blanks++; } else {
+                var sc = sharp(c);
+                if (!best || sc > best.sc) {
+                  best = { sc: sc, t: Math.round(tt * 10) / 10, data: c.toDataURL("image/jpeg", 0.88) };
+                }
+              }
+            } catch (e) { blanks++; }
+            return one();
+          });
+        }
+        return one();
+      }
       function next() {
         if (i >= n) {
           if (!frames.length) {
@@ -825,15 +865,8 @@ PHOTO_FIX_JS = r"""(function () {
         var t = Math.min(dur - 0.05, dur * (i + 0.5) / n);
         i++;
         toast("🎞️ Reading video: frame " + i + " of " + n);
-        return seekTo(v, t).then(function () {
-          try {
-            var c = document.createElement("canvas");
-            c.width = w; c.height = h;
-            c.getContext("2d").drawImage(v, 0, 0, w, h);
-            if (looksBlank(c)) { blanks++; } else {
-              frames.push({ t: Math.round(t * 10) / 10, data: c.toDataURL("image/jpeg", 0.82) });
-            }
-          } catch (e) { blanks++; }
+        return bestAround(t).then(function (b) {
+          if (b) { frames.push({ t: b.t, data: b.data }); }
           return next();
         });
       }
@@ -2482,12 +2515,16 @@ def unclear_score(text):
 
 
 VIDEO_FRAME_PROMPT = (
-    "This image is ONE FRAME taken from a video the user uploaded. Describe what is "
-    "visible in detail: the scene and place; people (how many, clothing, actions, "
-    "expressions; never identify anyone from their face); objects; movement or "
-    "activity; any text, subtitles, slides, signs, screen contents or numbers "
-    "(transcribe them exactly); charts or diagrams. Write [unclear] for anything you "
-    "cannot see clearly and never guess."
+    "This image is ONE FRAME taken from a video. Reply in exactly this format.\n"
+    "TEXT: every word, letter, title, label, brand name and number visible anywhere in "
+    "the frame, exactly as printed, even if it is small, partial, curved, shiny or at "
+    "an angle (book covers, product names, signs, screens, slides, subtitles). Read "
+    "the biggest words first. Write [none] only if there is truly no text.\n"
+    "SEEN: two or three short sentences: what the main object or scene is (for a "
+    "book or product say what it is and its colour), the people and what they do.\n"
+    "The frame may be a little blurred by camera movement: still read what you can, "
+    "and use [unclear] only for parts you really cannot read. Never identify anyone "
+    "from their face and never guess."
 )
 
 
@@ -2527,20 +2564,21 @@ def vision_call(image, question, kind="photo"):
         },
     ]
     messages = [{"role": "user", "content": content}]
+    token_limit = 700 if kind == "video" else 2200  # short frame notes come back faster
     last_error = "no vision model available"
     for model in VISION_MODELS:
         for attempt in range(2):
             try:
                 try:
                     result = client.chat.completions.create(
-                        model=model, messages=messages, max_tokens=2200,
+                        model=model, messages=messages, max_tokens=token_limit,
                         temperature=0.1, extra_body={"reasoning_format": "hidden"},
                     )
                 except Exception as error:
                     if "reasoning" not in str(error).lower():
                         raise
                     result = client.chat.completions.create(
-                        model=model, messages=messages, max_tokens=2200, temperature=0.1,
+                        model=model, messages=messages, max_tokens=token_limit, temperature=0.1,
                     )
                 text = re.sub(
                     r"(?s)<think>.*?</think>", "", result.choices[0].message.content or ""
@@ -2596,7 +2634,7 @@ def describe_images(images, question, on_progress=None, labels=None, kind="photo
 
     results = {}
     if items:
-        with ThreadPoolExecutor(max_workers=min(3, len(items))) as pool:
+        with ThreadPoolExecutor(max_workers=min(4 if kind == "video" else 3, len(items))) as pool:
             futures = {pool.submit(work, data): number for number, data in items}
             done = 0
             for future in as_completed(futures):
@@ -3024,7 +3062,11 @@ def clip_block(limit):
         "evenly spaced times, and the sound was turned into text by speech "
         "recognition. You DO have this analysis, so use it.\n\n"
         "=== VIDEO ANALYSIS START ===\n" + text[:limit] + "\n=== VIDEO ANALYSIS END ===\n\n"
-        "Rules: Answer from this analysis and give full details. For a question about "
+        "Rules: Answer from this analysis and give full details. Every frame has a TEXT "
+        "line (words read on screen or on objects) and a SEEN line. Titles, names and "
+        "labels printed on objects (for example a book's title on its cover) are in the "
+        "TEXT lines of ANY frame: read all of them before saying a name is unknown, and "
+        "if several frames show the same word, that word is the answer. For a question about "
         "a moment (for example 'at 0:30'), use the nearest frames and the speech around "
         "that time. You saw only some frames, not every second: if asked about something "
         "between frames, say it was not captured. Never identify real people from their "
@@ -3075,7 +3117,7 @@ if st.session_state.messages:
     if st.button("🗑️ New chat"):
         st.session_state.messages = []
         for key in ("video_id", "video_text", "video_title", "image_info",
-                    "clip_text", "clip_name",
+                    "clip_text", "clip_name", "clip_frames", "clip_labels", "clip_turn",
                     "reference_info", "reference_task", "chat_summary", "summary_upto"):
             st.session_state.pop(key, None)
         st.rerun()
@@ -3328,24 +3370,46 @@ if prompt or camera_send or send_picked or send_clip:
                     image_note = ""
                     if clip:
                         clip_slot = st.empty()
-                        frame_text, frame_err = describe_images(
-                            clip["frames"],
-                            user_text,
-                            on_progress=lambda done, total: clip_slot.caption(
-                                "🎞️ Looking at video frames: %d of %d" % (done, total)
-                            ),
-                            labels=clip["labels"],
-                            kind="video",
-                        ) or ("", "no result")
-                        spoken_text, speech_err = "", ""
-                        if clip["audio"]:
-                            clip_slot.caption("🔊 Listening to the sound...")
-                            spoken_text, speech_err = transcribe_clip(clip["audio"])
+                        from concurrent.futures import ThreadPoolExecutor as _Pool
+
+                        with _Pool(max_workers=1) as _sound_pool:
+                            # the sound is turned into text while the frames are being read
+                            sound_job = (
+                                _sound_pool.submit(transcribe_clip, clip["audio"])
+                                if clip["audio"] else None
+                            )
+                            frame_text, frame_err = describe_images(
+                                clip["frames"],
+                                user_text,
+                                on_progress=lambda done, total: clip_slot.caption(
+                                    "🎞️ Looking at video frames: %d of %d" % (done, total)
+                                ),
+                                labels=clip["labels"],
+                                kind="video",
+                            ) or ("", "no result")
+                            spoken_text, speech_err = "", ""
+                            if sound_job is not None:
+                                clip_slot.caption("🔊 Finishing the sound...")
+                                spoken_text, speech_err = sound_job.result()
                         clip_slot.empty()
                         if frame_text or spoken_text:
                             sections = re.split(r"\n\n(?=FRAME at )", frame_text)
-                            frame_text = "\n\n".join(s[:700] for s in sections)
+                            frame_text = "\n\n".join(s[:900] for s in sections)
                             parts = ["VIDEO FILE: %s, length %s" % (clip["name"], fmt_time(clip["duration"]))]
+                            seen_text = []
+                            for section in sections:
+                                found = re.search(
+                                    r"(?is)TEXT\s*:\s*(.*?)(?=\n\s*SEEN\s*:|\Z)", section
+                                )
+                                value = re.sub(r"\s+", " ", found.group(1)).strip() if found else ""
+                                if value and value.strip("[]. ").lower() not in ("none", "no text"):
+                                    if value not in seen_text:
+                                        seen_text.append(value)
+                            if seen_text:
+                                parts.append(
+                                    "ALL TEXT READ IN THE FRAMES (put together): "
+                                    + " | ".join(seen_text)[:900]
+                                )
                             if frame_text:
                                 parts.append("WHAT IS SEEN (frames at these times):\n" + frame_text)
                             if spoken_text:
@@ -3358,6 +3422,9 @@ if prompt or camera_send or send_picked or send_clip:
                                 )
                             st.session_state.clip_text = "\n\n".join(parts)
                             st.session_state.clip_name = clip["name"]
+                            st.session_state.clip_frames = clip["frames"]
+                            st.session_state.clip_labels = clip["labels"]
+                            st.session_state.clip_turn = len(st.session_state.messages)
                             video_note = "🎞️ Video analyzed (%d frames%s)" % (
                                 len(clip["frames"]), ", with speech" if spoken_text else ""
                             )
@@ -3414,8 +3481,47 @@ if prompt or camera_send or send_picked or send_clip:
                             video_note = "⚠️ YouTube transcript failed: " + yt_err
                     clip_followup = bool(
                         st.session_state.get("clip_text")
-                        and re.search(r"(?i)video|ویڈیو|clip|frame|فریم|کلپ", user_text)
+                        and not clip
+                        and (
+                            re.search(r"(?i)video|ویڈیو|clip|frame|فریم|کلپ", user_text)
+                            or (
+                                len(user_text) <= 160
+                                and len(st.session_state.messages)
+                                - st.session_state.get("clip_turn", 0) <= 8
+                                and not re.search(
+                                    r"(?i)search|google|سرچ|گوگل|news|خبر|latest|تازہ|قیمت|price|weather|موسم",
+                                    user_text,
+                                )
+                            )
+                        )
                     )
+                    if (
+                        clip_followup
+                        and st.session_state.get("clip_frames")
+                        and re.search(
+                            r"(?i)نام|name|title|عنوان|لکھا|written|text|brand|برانڈ|کمپنی|company|"
+                            r"کون سی|کون سا|which|مصنف|author|پڑھ|read|number|نمبر|رنگ|colou?r|کتنے|how many",
+                            user_text,
+                        )
+                    ):
+                        # a detail question: look at the saved frames again, focused on it
+                        all_frames = st.session_state.clip_frames
+                        all_labels = st.session_state.get("clip_labels", [])
+                        picks = sorted({int(i * len(all_frames) / min(4, len(all_frames))) for i in range(min(4, len(all_frames)))})
+                        look_slot = st.empty()
+                        look_slot.caption("🔎 Looking at the video frames again...")
+                        look_text, _look_err = describe_images(
+                            [all_frames[i] for i in picks],
+                            user_text,
+                            labels=[all_labels[i] if i < len(all_labels) else "?" for i in picks],
+                            kind="video",
+                        ) or ("", "")
+                        look_slot.empty()
+                        if look_text:
+                            extra += (
+                                "\n\nA NEW CLOSER LOOK AT THE VIDEO FRAMES, made just now for the "
+                                "user's question. Trust its TEXT lines:\n" + look_text[:3500]
+                            )
                     if vid or images or clip or clip_followup:
                         plan, qwarn = None, ""
                     else:
