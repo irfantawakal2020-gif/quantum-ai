@@ -3077,6 +3077,85 @@ def clip_block(limit):
     )
 
 
+STUDY_RE = re.compile(
+    r"(?i)(explain|explanation|concept|topic|definition|define\b|difference between|how does|"
+    r"how do\b|why does|why do\b|derive|theorem|formula|homework|assignment|exam\b|notes\b|"
+    r"chapter|lecture|lesson|study|numerical|solve|physics|chemistry|biology|\bmaths?\b|algebra|"
+    r"calculus|geometry|trigonometry|equation|"
+    r"سمجھا|سمجھ نہیں|وضاحت|تفصیل|کانسپٹ|ٹاپک|تعریف|فرق|نوٹس|امتحان|ہوم ورک|باب|فارمولا|"
+    r"لیکچر|سبق|پڑھائی|حل کر|نیومریکل|فزکس|طبیعیات|کیمسٹری|کیمیا|بائیولوجی|حیاتیات|ریاضی|"
+    r"الجبرا|جیومیٹری|مساوات|"
+    r"samjha|samjhao|samajh|wazahat|tafseel|tafsil|\bfarq\b|riyazi)"
+)
+
+STUDY_RULES = (
+    "\n\nSTUDY MODE: the user is studying or wants something explained. This overrides the "
+    "default short-answer rule. Teach like an excellent, patient school teacher, not like a "
+    "search engine.\n"
+    "1) Begin with the answer in one or two plain sentences: what it is, in the simplest words.\n"
+    "2) Then explain step by step from the basics. The first time a technical term appears, "
+    "define it in simple words and keep the standard English term in brackets after the Urdu "
+    "word, for example توانائی (Energy). Explain WHY, not only what.\n"
+    "3) Give one everyday example or analogy. For formulas and numerical topics give a fully "
+    "worked example: given data, formula, substitution with units, calculation, final answer.\n"
+    "4) When it helps, add a short comparison table, a list of the key formulas, and one short "
+    "'common mistakes' line. End with 'Key points' (3 to 5 short bullets). Optionally end "
+    "with one short question that checks understanding.\n"
+    "5) Layout: short headings (## ), short paragraphs of 2 to 3 sentences, bullet points, "
+    "no walls of text, no filler, no apologies, and never repeat a sentence.\n"
+    "6) Be accurate: use standard textbook definitions and terms (Pakistani school and college "
+    "syllabus when the user mentions a class or board). Never invent facts, names, numbers, "
+    "formulas or words. Re-check every calculation. If you are not sure of a fact, say so briefly.\n"
+    "7) When writing Urdu script: use simple, natural, standard Urdu that a school student "
+    "understands; short sentences; no literal word-for-word translation from English; never "
+    "invent a word. If you do not know the proper Urdu term, write the English term in English "
+    "letters. Keep masculine and feminine words and plurals in agreement. Check the spelling of "
+    "every word before you send.\n"
+    "8) Length: complete but focused, about 250 to 600 words (longer only for a big topic). If "
+    "the question is only one small fact, answer briefly and clearly."
+)
+
+PROOFREAD_PROMPT = (
+    "You are a careful Urdu proofreader. Fix ONLY these things in the text: spelling mistakes, "
+    "words that do not exist in Urdu (replace with the correct standard Urdu word, or with the "
+    "English term in English letters), wrong masculine/feminine or singular/plural agreement, "
+    "and clear grammar errors. Do not add, remove, shorten, reorder or rephrase anything else. "
+    "Keep all Markdown (#, *, |, lists), LaTeX ($...$), numbers, English words and line breaks "
+    "exactly as they are. Output ONLY the corrected text, nothing else."
+)
+
+
+def proofread_urdu(text):
+    """One quick spelling and grammar pass over an Urdu answer. Falls back to the original
+    text if anything about the result looks unsafe (length, symbols or numbers changed)."""
+    if not text or len(text) > 4500 or not re.search(r"[\u0600-\u06FF]", text):
+        return text
+    try:
+        fixed = ask_once(
+            [
+                {"role": "system", "content": PROOFREAD_PROMPT},
+                {"role": "user", "content": text},
+            ],
+            SMALL_MODEL,
+            0.1,
+        )
+    except Exception:
+        return text
+    fixed = re.sub(r"(?s)<think>.*?</think>", "", fixed or "").strip()
+    if not fixed:
+        return text
+    if not 0.88 <= len(fixed) / max(1, len(text)) <= 1.12:
+        return text
+    for symbol in ("$", "\\", "|", "#", "*", "`"):
+        if fixed.count(symbol) != text.count(symbol):
+            return text
+    if re.findall(r"\d+", fixed) != re.findall(r"\d+", text):
+        return text
+    if fixed.count("\n") != text.count("\n"):
+        return text
+    return fixed
+
+
 def tidy_text(text):
     """Removes invisible characters that let a line break fall inside a word."""
     if not text:
@@ -3576,6 +3655,16 @@ if prompt or camera_send or send_picked or send_clip:
                         HISTORY_CHARS_WITH_VIDEO if has_video else HISTORY_CHARS
                     )
 
+                    study = bool(
+                        STUDY_RE.search(user_text)
+                        and not PATTERN_WORDS.search(user_text)
+                        and not clip
+                    )
+                    study_temp = 0.3 if study else None
+                    if study:
+                        extra += STUDY_RULES
+                        search_note = (search_note + "  🎓 Study mode").strip()
+
                     def attempt(video_limit, hist_chars, summary_chars=900,
                                 more="", temp=None):
                         all_messages = st.session_state.messages
@@ -3607,7 +3696,10 @@ if prompt or camera_send or send_picked or send_clip:
                             }
                         system = system_text + extra + summary_block(summary_chars) + more
                         to_send = [{"role": "system", "content": system}] + history
-                        return fix_math(ask_model(to_send, temp) if temp else ask_model(to_send))
+                        use_temp = temp or study_temp
+                        return fix_math(
+                            ask_model(to_send, use_temp) if use_temp else ask_model(to_send)
+                        )
 
                     try:
                         answer = attempt(VIDEO_CTX_CHARS, history_chars)
@@ -3638,6 +3730,8 @@ if prompt or camera_send or send_picked or send_clip:
                                 ).strip()
                         except Exception:
                             pass
+                    if study and answer and re.search(r"[\u0600-\u06FF]", answer):
+                        answer = proofread_urdu(answer)
                 except Exception as error:
                     st.session_state.messages.pop()
                     msg = str(error)
