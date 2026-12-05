@@ -349,6 +349,24 @@ footer { visibility: hidden; }
     word-break: normal;
 }
 [data-testid="stChatMessage"] img { max-width: 100%; height: auto; }
+/* a word is never cut in the middle at the end of a line (Urdu especially) */
+[data-testid="stChatMessage"] p,
+[data-testid="stChatMessage"] li,
+[data-testid="stChatMessage"] span,
+[data-testid="stChatMessage"] div,
+[data-testid="stChatMessage"] strong,
+[data-testid="stChatMessage"] em,
+[data-testid="stChatMessage"] a,
+[data-testid="stChatMessage"] h1,
+[data-testid="stChatMessage"] h2,
+[data-testid="stChatMessage"] h3,
+[data-testid="stChatMessage"] h4 {
+    word-break: normal !important;
+    line-break: auto !important;
+    hyphens: manual !important;
+    -webkit-hyphens: manual !important;
+    overflow-wrap: break-word !important;
+}
 [data-testid="stMarkdownContainer"] .katex { white-space: normal; }
 .katex-display > .katex { white-space: nowrap !important; }
 </style>
@@ -3017,6 +3035,13 @@ def clip_block(limit):
     )
 
 
+def tidy_text(text):
+    """Removes invisible characters that let a line break fall inside a word."""
+    if not text:
+        return text
+    return re.sub("[\u200b\u2060\ufeff\u00ad]", "", text)
+
+
 def show_message(role, text, image=None, key=0, svg=None, explanation=None,
                  photos=None, sources=None, user_images=None):
     avatar = USER_AVATAR if role == "user" else BOT_AVATAR
@@ -3042,7 +3067,7 @@ def show_message(role, text, image=None, key=0, svg=None, explanation=None,
             st.caption(text)
             image_download_button(image, key)
         else:
-            st.markdown(text)
+            st.markdown(tidy_text(text))
             show_sources(sources)
 
 
@@ -3537,7 +3562,7 @@ if prompt or camera_send or send_picked or send_clip:
                 with speak_box:
                     components.html(speak_html(answer), height=48)
             with text_box:
-                st.markdown(answer)
+                st.markdown(tidy_text(answer))
                 if search_note:
                     st.caption(search_note)
                 show_sources(sources)
