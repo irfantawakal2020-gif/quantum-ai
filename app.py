@@ -2,6 +2,8 @@ import base64
 import contextlib
 from datetime import date
 import difflib
+import hashlib
+import hmac
 import io
 import shutil
 import json
@@ -14,6 +16,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import tempfile
 import textwrap
 import xml.etree.ElementTree as ET
@@ -404,6 +407,336 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# ---------- Passwords and saved chats ----------
+def secret_text(name):
+    try:
+        return str(st.secrets.get(name) or "").strip()
+    except Exception:
+        return ""
+
+
+STORE_URL = secret_text("UPSTASH_REDIS_REST_URL").rstrip("/")
+STORE_TOKEN = secret_text("UPSTASH_REDIS_REST_TOKEN")
+LOCAL_STORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_data")
+MAX_CHATS_PER_USER = 60
+MAX_CHAT_CHARS = 300_000
+
+
+def password_token(password):
+    return hashlib.sha256(("qa-token|" + password).encode("utf-8")).hexdigest()[:24]
+
+
+def parse_users():
+    """APP_PASSWORDS in Secrets: "Ali:pass1, Sara:pass2" (name is optional)."""
+    users, used = {}, set()
+    for part in re.split(r"[,\n;]+", secret_text("APP_PASSWORDS")):
+        part = part.strip()
+        if not part:
+            continue
+        name, sep, password = part.partition(":")
+        if not sep:
+            name, password = "", part
+        name, password = name.strip(), password.strip()
+        if not password:
+            continue
+        slug = re.sub(r"[^a-z0-9_]+", "", name.lower()) if name else ""
+        uid = slug or "p" + hashlib.sha256(("qa|" + password).encode("utf-8")).hexdigest()[:20]
+        while uid in used:
+            uid += "x"
+        used.add(uid)
+        users[password] = {"uid": uid, "name": name}
+    return users
+
+
+ALLOWED_USERS = parse_users()
+
+
+def check_password(password):
+    password = (password or "").strip()
+    if ALLOWED_USERS:
+        for known, user in ALLOWED_USERS.items():
+            if hmac.compare_digest(known.encode("utf-8"), password.encode("utf-8")):
+                return dict(user, token=password_token(known))
+        return None
+    if len(password) < 4:
+        return None
+    uid = "p" + hashlib.sha256(("qa|" + password).encode("utf-8")).hexdigest()[:20]
+    return {"uid": uid, "name": "", "token": uid}
+
+
+def user_from_token(token):
+    token = (token or "").strip()
+    if not token:
+        return None
+    if ALLOWED_USERS:
+        for known, user in ALLOWED_USERS.items():
+            if hmac.compare_digest(password_token(known).encode(), token.encode()):
+                return dict(user, token=token)
+        return None
+    if re.fullmatch(r"p[0-9a-f]{20}", token):
+        return {"uid": token, "name": "", "token": token}
+    return None
+
+
+# --- storage: Upstash Redis over HTTPS (permanent), or a local folder (temporary) ---
+def redis_call(command):
+    request = urllib.request.Request(
+        STORE_URL,
+        data=json.dumps(command, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + STORE_TOKEN, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=12) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    if data.get("error"):
+        raise RuntimeError(str(data["error"])[:120])
+    return data.get("result")
+
+
+def local_path(key):
+    os.makedirs(LOCAL_STORE, exist_ok=True)
+    return os.path.join(LOCAL_STORE, hashlib.sha256(key.encode("utf-8")).hexdigest()[:40] + ".json")
+
+
+def store_get(key):
+    try:
+        if STORE_URL and STORE_TOKEN:
+            return redis_call(["GET", key])
+        path = local_path(key)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as handle:
+                return handle.read()
+    except Exception:
+        st.session_state.qa_store_error = True
+    return None
+
+
+def store_set(key, value):
+    try:
+        if STORE_URL and STORE_TOKEN:
+            redis_call(["SET", key, value])
+        else:
+            with open(local_path(key), "w", encoding="utf-8") as handle:
+                handle.write(value)
+        return True
+    except Exception:
+        st.session_state.qa_store_error = True
+        return False
+
+
+def store_delete(key):
+    try:
+        if STORE_URL and STORE_TOKEN:
+            redis_call(["DEL", key])
+        else:
+            path = local_path(key)
+            if os.path.exists(path):
+                os.remove(path)
+    except Exception:
+        st.session_state.qa_store_error = True
+
+
+def idx_key(uid):
+    return "qa:v1:" + uid + ":idx"
+
+
+def chat_key(uid, chat_id):
+    return "qa:v1:" + uid + ":c:" + chat_id
+
+
+def load_index(uid):
+    raw = store_get(idx_key(uid))
+    try:
+        data = json.loads(raw) if raw else []
+    except Exception:
+        data = []
+    return data if isinstance(data, list) else []
+
+
+def clean_messages(messages):
+    """Only text is kept (photos, drawings and videos are not saved)."""
+    kept = []
+    for message in messages:
+        item = {"role": message.get("role", "user"), "content": str(message.get("content", ""))}
+        if message.get("sources"):
+            try:
+                json.dumps(message["sources"])
+                item["sources"] = message["sources"][:10]
+            except Exception:
+                pass
+        kept.append(item)
+    return kept
+
+
+def chat_title(messages):
+    for message in messages:
+        if message.get("role") == "user":
+            text = re.sub(r"\s+", " ", str(message.get("content", ""))).strip()
+            text = re.sub(r"\s*🎞️.*$", "", text)
+            if text:
+                return text[:38] + ("…" if len(text) > 38 else "")
+    return "New chat"
+
+
+def reset_chat_state():
+    st.session_state.messages = []
+    for key in ("video_id", "video_text", "video_title", "image_info",
+                "clip_text", "clip_name", "clip_frames", "clip_labels", "clip_turn",
+                "reference_info", "reference_task", "chat_summary", "summary_upto",
+                "chat_id", "qa_saved_sig"):
+        st.session_state.pop(key, None)
+
+
+def persist_chat():
+    """Saves the current chat for the signed-in person (called after every answer)."""
+    user = st.session_state.get("qa_user")
+    messages = st.session_state.get("messages")
+    if not user or not messages:
+        return
+    kept = clean_messages(messages)
+    blob = json.dumps({"messages": kept}, ensure_ascii=False)
+    while len(blob) > MAX_CHAT_CHARS and len(kept) > 2:
+        kept = kept[2:]
+        blob = json.dumps({"messages": kept}, ensure_ascii=False)
+    signature = hashlib.md5(blob.encode("utf-8")).hexdigest()
+    if st.session_state.get("qa_saved_sig") == signature:
+        return
+    chat_id = st.session_state.get("chat_id")
+    if not chat_id:
+        chat_id = uuid.uuid4().hex[:12]
+        st.session_state.chat_id = chat_id
+    uid = user["uid"]
+    if not store_set(chat_key(uid, chat_id), blob):
+        return
+    index = [e for e in st.session_state.get("qa_index", []) if e.get("id") != chat_id]
+    index.insert(0, {"id": chat_id, "title": chat_title(messages), "updated": int(time.time())})
+    for old in index[MAX_CHATS_PER_USER:]:
+        store_delete(chat_key(uid, old["id"]))
+    index = index[:MAX_CHATS_PER_USER]
+    store_set(idx_key(uid), json.dumps(index, ensure_ascii=False))
+    st.session_state.qa_index = index
+    st.session_state.qa_saved_sig = signature
+
+
+def open_chat(chat_id):
+    user = st.session_state.get("qa_user")
+    raw = store_get(chat_key(user["uid"], chat_id)) if user else None
+    try:
+        messages = json.loads(raw)["messages"] if raw else None
+    except Exception:
+        messages = None
+    if not messages:
+        st.session_state.qa_store_error = True
+        return False
+    reset_chat_state()
+    st.session_state.messages = messages
+    st.session_state.chat_id = chat_id
+    st.session_state.qa_saved_sig = hashlib.md5(
+        json.dumps({"messages": clean_messages(messages)}, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    return True
+
+
+def delete_chat(chat_id):
+    user = st.session_state.get("qa_user")
+    if not user:
+        return
+    store_delete(chat_key(user["uid"], chat_id))
+    index = [e for e in st.session_state.get("qa_index", []) if e.get("id") != chat_id]
+    store_set(idx_key(user["uid"]), json.dumps(index, ensure_ascii=False))
+    st.session_state.qa_index = index
+    if st.session_state.get("chat_id") == chat_id:
+        reset_chat_state()
+
+
+def log_out():
+    reset_chat_state()
+    for key in ("qa_user", "qa_index"):
+        st.session_state.pop(key, None)
+    try:
+        st.query_params.pop("k", None)
+    except Exception:
+        pass
+
+
+def show_login():
+    st.markdown(
+        '<div class="qa-welcome"><div class="qa-hello">🔐 Password</div>'
+        '<div class="qa-hint">اپنا پاسورڈ لکھیں۔ آپ کی ساری پرانی چیٹس اسی پاسورڈ کے ساتھ کھل جائیں گی۔</div></div>',
+        unsafe_allow_html=True,
+    )
+    with st.form("qa_login"):
+        password = st.text_input("Password", type="password", placeholder="Enter your password")
+        stay = st.checkbox("Stay signed in on this device", value=True)
+        go = st.form_submit_button("Enter")
+    if not ALLOWED_USERS:
+        st.caption(
+            "New here? Choose any password of 4 or more characters. Your chats are saved under it. "
+            "Use a password nobody else would choose, or they will see your chats."
+        )
+    if go:
+        user = check_password(password)
+        if user:
+            st.session_state.qa_user = user
+            if stay:
+                try:
+                    st.query_params["k"] = user["token"]
+                except Exception:
+                    pass
+            st.rerun()
+        else:
+            time.sleep(1)
+            st.error("غلط پاسورڈ۔ دوبارہ کوشش کریں۔" if ALLOWED_USERS else "Password must be 4 or more characters.")
+
+
+def render_history_menu():
+    """The signed-in person's chats, inside the three-dots menu."""
+    user = st.session_state.get("qa_user")
+    if not user:
+        return
+    st.markdown("**👤 " + (user.get("name") or "My chats") + "**")
+    if not (STORE_URL and STORE_TOKEN):
+        st.caption(
+            "⚠️ Chats are saved on the server's temporary disk and can disappear when the app "
+            "restarts. Add the Upstash keys in Secrets to keep them for good."
+        )
+    if st.session_state.get("qa_store_error"):
+        st.caption("⚠️ Saving or opening a chat did not work. Check the Upstash keys.")
+    if st.button("➕ New chat", key="menu_new_chat", use_container_width=True):
+        reset_chat_state()
+        st.rerun()
+    current = st.session_state.get("chat_id")
+    for entry in st.session_state.get("qa_index", [])[:30]:
+        left, right = st.columns([5, 1])
+        mark = "▶ " if entry.get("id") == current else ""
+        if left.button(mark + (entry.get("title") or "Chat"), key="open_" + entry["id"], use_container_width=True):
+            if open_chat(entry["id"]):
+                st.rerun()
+        if right.button("🗑️", key="del_" + entry["id"]):
+            delete_chat(entry["id"])
+            st.rerun()
+    if st.button("🚪 Log out", key="menu_logout", use_container_width=True):
+        log_out()
+        st.rerun()
+    st.divider()
+
+
+st.session_state.qa_store_error = False
+if "qa_user" not in st.session_state:
+    try:
+        url_token = str(st.query_params.get("k", "") or "")
+    except Exception:
+        url_token = ""
+    remembered = user_from_token(url_token)
+    if remembered:
+        st.session_state.qa_user = remembered
+if "qa_user" not in st.session_state:
+    show_login()
+    st.stop()
+if "qa_index" not in st.session_state:
+    st.session_state.qa_index = load_index(st.session_state.qa_user["uid"])
+
+
 # ---------- Photo picker: its own camera/gallery buttons, no Streamlit upload needed ----------
 PICKER_HTML = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8">
@@ -642,6 +975,7 @@ if photo_picker is not None:  # hidden copy of the picker: receives photos chose
         if isinstance(bridge_value.get("video"), dict) and bridge_value["video"].get("frames"):
             clip_raw = bridge_value["video"]
 with settings_menu():
+    render_history_menu()
     st.markdown("#### ⚙️ Settings")
     try:
         saved_look = st.query_params.get("look", "dark")
@@ -3420,12 +3754,8 @@ def show_message(role, text, image=None, key=0, svg=None, explanation=None,
 
 
 if st.session_state.messages:
-    if st.button("🗑️ New chat"):
-        st.session_state.messages = []
-        for key in ("video_id", "video_text", "video_title", "image_info",
-                    "clip_text", "clip_name", "clip_frames", "clip_labels", "clip_turn",
-                    "reference_info", "reference_task", "chat_summary", "summary_upto"):
-            st.session_state.pop(key, None)
+    if st.button("➕ New chat"):
+        reset_chat_state()
         st.rerun()
 else:
     st.markdown(
@@ -3620,6 +3950,7 @@ if prompt or camera_send or send_picked or send_clip:
                         "image": img,
                     }
                 )
+                persist_chat()
                 st.stop()
             elif svg:
                 show_svg(svg, slot)
@@ -3633,6 +3964,7 @@ if prompt or camera_send or send_picked or send_clip:
                         "explanation": expl,
                     }
                 )
+                persist_chat()
                 st.stop()
             elif photos:
                 st.image(photos, width=240)
@@ -3646,6 +3978,7 @@ if prompt or camera_send or send_picked or send_clip:
                         "sources": photo_sources,
                     }
                 )
+                persist_chat()
                 st.stop()
             elif kind:
                 st.error(
@@ -4003,3 +4336,4 @@ if prompt or camera_send or send_picked or send_clip:
                 {"role": "assistant", "content": answer, "sources": sources}
             )
             update_summary()
+            persist_chat()
