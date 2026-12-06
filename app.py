@@ -3,6 +3,7 @@ import contextlib
 from datetime import date
 import difflib
 import io
+import shutil
 import json
 import math
 import os
@@ -77,6 +78,7 @@ st.set_page_config(
 
 LIGHT_CSS = """
 <style>
+#qa-bg { display: none !important; }
 html { filter: invert(1) hue-rotate(180deg); }
 html img,
 html video,
@@ -369,6 +371,18 @@ footer { visibility: hidden; }
 }
 [data-testid="stMarkdownContainer"] .katex { white-space: normal; }
 .katex-display > .katex { white-space: nowrap !important; }
+/* background video: the page layers become see-through while it plays */
+html.qa-has-bg { background: #0a0616 !important; }
+html.qa-has-bg body { background: transparent !important; }
+html.qa-has-bg .stApp,
+html.qa-has-bg [data-testid="stAppViewContainer"],
+html.qa-has-bg [data-testid="stMain"],
+html.qa-has-bg [data-testid="stHeader"],
+html.qa-has-bg [data-testid="stBottom"],
+html.qa-has-bg [data-testid="stBottom"] > div {
+    background: transparent !important;
+    background-image: none !important;
+}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -540,6 +554,21 @@ resize();
 </body></html>"""
 
 
+BG_NAMES = ("bg_wide.mp4", "bg_portrait.mp4")
+
+
+def background_video_files():
+    """Paths of the background videos found next to app.py (static folder or same folder)."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    found = {}
+    for name in BG_NAMES:
+        for candidate in (os.path.join(base, "static", name), os.path.join(base, name)):
+            if os.path.exists(candidate):
+                found[name] = candidate
+                break
+    return found
+
+
 def make_photo_picker():
     """Registers the photo picker component. Returns None if that is not possible."""
     try:
@@ -553,6 +582,13 @@ def make_photo_picker():
         if current != PICKER_HTML:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(PICKER_HTML)
+        try:  # background videos: a second place the page can load them from
+            for name, original in background_video_files().items():
+                target = os.path.join(folder, name)
+                if not os.path.exists(target) or os.path.getsize(target) != os.path.getsize(original):
+                    shutil.copyfile(original, target)
+        except Exception:
+            pass
         return components.declare_component("quantum_photo_picker", path=folder)
     except Exception:
         return None
@@ -611,6 +647,18 @@ with settings_menu():
         value=(saved_look != "light"),
         key="dark_mode",
     )
+    try:
+        saved_bg = st.query_params.get("bg", "on")
+    except Exception:
+        saved_bg = "on"
+    bg_files = background_video_files()
+    bg_video = st.toggle(
+        "🎬 Background video",
+        value=(saved_bg != "off"),
+        key="bg_video",
+    )
+    if len(bg_files) < len(BG_NAMES):
+        st.caption("Put bg_wide.mp4 and bg_portrait.mp4 in the same GitHub folder as app.py.")
     mic_choice = st.radio(
         "🎤 Mic language",
         ["Auto", "English", "اردو"],
@@ -655,10 +703,138 @@ try:  # remember the look after a page refresh
     wanted_look = "dark" if dark_mode else "light"
     if st.query_params.get("look", "dark") != wanted_look:
         st.query_params["look"] = wanted_look
+    wanted_bg = "on" if bg_video else "off"
+    if st.query_params.get("bg", "on") != wanted_bg:
+        st.query_params["bg"] = wanted_bg
 except Exception:
     pass
 if not dark_mode:
     st.markdown(LIGHT_CSS, unsafe_allow_html=True)
+
+# ---------- Background video (looping, muted, fills any screen) ----------
+BG_JS = r"""(function () {
+  if (window.__qaBgSet) { return; }
+  var FILES = { wide: "bg_wide.mp4", portrait: "bg_portrait.mp4" };
+  var root = document.documentElement;
+  var box = null, vid = null, want = false, cur = "", bases = null, baseIdx = 0;
+  var retryTimer = null, retryCount = 0, resizeTimer = null;
+  function reduced() {
+    try { if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { return true; } } catch (e) {}
+    try { if (navigator.connection && navigator.connection.saveData) { return true; } } catch (e) {}
+    return false;
+  }
+  function kind() { return window.innerWidth >= window.innerHeight ? "wide" : "portrait"; }
+  function findBases() {
+    var list = ["/app/static/"];
+    var frames = document.querySelectorAll("iframe");
+    for (var i = 0; i < frames.length; i++) {
+      var m = /^(.*\/component\/[^\/]+\/)/.exec(frames[i].getAttribute("src") || "");
+      if (m && list.indexOf(m[1]) < 0) { list.push(m[1]); }
+    }
+    return list;
+  }
+  function hide() {
+    root.classList.remove("qa-has-bg");
+    if (box) { box.style.opacity = "0"; }
+  }
+  function play() {
+    if (!vid || !want) { return; }
+    var p = vid.play();
+    if (p && p.catch) { p.catch(function () {}); }
+  }
+  function load() {
+    if (!want || !vid) { return; }
+    if (!bases) { bases = findBases(); }
+    cur = kind();
+    vid.src = bases[baseIdx] + FILES[cur];
+    vid.load();
+    play();
+  }
+  function nextSource() {
+    if (!want) { return; }
+    baseIdx++;
+    if (bases && baseIdx < bases.length) { load(); return; }
+    if (retryCount < 6) {  // the component folder may not be on the page yet: look again
+      retryCount++;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(function () { bases = findBases(); baseIdx = 0; load(); }, 1500);
+      return;
+    }
+    hide();  // nothing could be loaded: keep the normal look
+  }
+  function build() {
+    if (box) { return; }
+    box = document.createElement("div");
+    box.id = "qa-bg";
+    box.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;z-index:-1;overflow:hidden;" +
+      "pointer-events:none;background:#0a0616;opacity:0;transition:opacity 1.4s ease";
+    vid = document.createElement("video");
+    vid.muted = true;
+    vid.defaultMuted = true;
+    vid.loop = true;
+    vid.autoplay = true;
+    vid.playsInline = true;
+    vid.preload = "auto";
+    vid.setAttribute("muted", "");
+    vid.setAttribute("playsinline", "");
+    vid.setAttribute("webkit-playsinline", "");
+    vid.setAttribute("disablepictureinpicture", "");
+    vid.setAttribute("disableremoteplayback", "");
+    vid.style.cssText = "position:absolute;top:0;left:0;width:100%;height:100%;" +
+      "object-fit:cover;object-position:center center";
+    var shade = document.createElement("div");
+    shade.style.cssText = "position:absolute;top:0;left:0;right:0;bottom:0;" +
+      "background:radial-gradient(ellipse at 50% 15%,rgba(70,30,140,.20),rgba(8,4,22,.50) 80%)," +
+      "rgba(8,4,22,.18)";
+    box.appendChild(vid);
+    box.appendChild(shade);
+    document.body.insertBefore(box, document.body.firstChild);
+    vid.addEventListener("playing", function () {
+      if (!want) { return; }
+      retryCount = 0;
+      root.classList.add("qa-has-bg");
+      box.style.opacity = "1";
+    });
+    vid.addEventListener("error", nextSource);
+    document.addEventListener("visibilitychange", function () {
+      if (!vid) { return; }
+      if (document.hidden) { try { vid.pause(); } catch (e) {} } else { play(); }
+    });
+    document.addEventListener("pointerdown", function () {
+      if (want && vid && vid.paused) { play(); }
+    }, true);
+    window.addEventListener("resize", function () {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        if (want && vid && cur && cur !== kind()) { load(); }
+      }, 400);
+    });
+  }
+  window.__qaBgSet = function (on) {
+    want = !!on && !reduced();
+    if (!want) {
+      if (vid) { try { vid.pause(); } catch (e) {} }
+      hide();
+      if (box) { box.style.display = "none"; }
+      return;
+    }
+    build();
+    box.style.display = "block";
+    if (!vid.getAttribute("src") || cur !== kind()) { load(); } else { play(); }
+  };
+})();"""
+
+
+def bg_html(on):
+    return (
+        "<script>try{var W=window.parent;if(!W.__qaBgLoaded){W.__qaBgLoaded=true;"
+        "var s=W.document.createElement('script');s.textContent=" + json.dumps(BG_JS) + ";"
+        "W.document.head.appendChild(s);}W.__qaBgSet(" + ("true" if on else "false") + ");}"
+        "catch(e){}</script>"
+    )
+
+
+components.html(bg_html(bool(dark_mode and bg_video and bg_files)), height=0)
 
 UNLOCK_HTML = r"""
 <script>
@@ -2403,6 +2579,30 @@ PATTERN_WORDS = re.compile(
     r"|پیٹرن|طریقہ|طریقے|اسی طرح|اسی انداز|مثال|سیکھ|دیکھ لو|انداز|नमूना|तरीका|"
     r"पैटर्न|इसी तरह|उदाहरण"
 )
+# "give me a shorter version of this example" is a request to rewrite the photo, not to
+# learn its pattern for later questions.
+TRANSFORM_WORDS = re.compile(
+    r"(?i)(shorter|short version|shorten|summar|brief|concise|simplif|rewrite|rephrase|"
+    r"paraphrase|translate|in short|one line|tl;dr|key points|make it (short|simple|easy)|"
+    r"mukhtasar|khulasa|khulasah|\bchh?ota\b|\bchh?oti\b|tarjuma|"
+    r"مختصر|خلاصہ|چھوٹا|چھوٹی|آسان|سادہ|ترجمہ|"
+    r"संक्षिप्त|सारांश|छोटा|अनुवाद)"
+)
+STRONG_PATTERN_WORDS = re.compile(
+    r"(?i)(same way|same method|same style|same format|same pattern|follow|isi tarah|"
+    r"isi tarhan|isi method|پیٹرن|اسی طرح|اسی انداز|اسی طریقے|فالو|पैटर्न|इसी तरह)"
+)
+
+
+def wants_pattern(text):
+    """True when the user wants a photo kept as an example to copy for later questions."""
+    if not PATTERN_WORDS.search(text or ""):
+        return False
+    if TRANSFORM_WORDS.search(text) and not STRONG_PATTERN_WORDS.search(text):
+        return False
+    return True
+
+
 UNCLEAR_WORDS = re.compile(
     r"(?i)\[unclear\]|unreadable|illegible|not legible|cannot read|can't read|"
     r"too blurry|can't make out|cannot make out|hard to read"
@@ -3527,7 +3727,7 @@ if prompt or camera_send or send_picked or send_clip:
                         if description:
                             new_message["described"] = True
                             image_read = description
-                            if PATTERN_WORDS.search(user_text):
+                            if wants_pattern(user_text):
                                 st.session_state.reference_info = description
                                 st.session_state.reference_task = user_text
                                 st.session_state.pop("image_info", None)
@@ -3657,7 +3857,7 @@ if prompt or camera_send or send_picked or send_clip:
 
                     study = bool(
                         STUDY_RE.search(user_text)
-                        and not PATTERN_WORDS.search(user_text)
+                        and not wants_pattern(user_text)
                         and not clip
                     )
                     study_temp = 0.3 if study else None
