@@ -558,14 +558,19 @@ BG_NAMES = ("bg_wide.mp4", "bg_portrait.mp4")
 
 
 def background_video_files():
-    """Paths of the background videos found next to app.py (static folder or same folder)."""
+    """Paths of the background videos found next to app.py (static folder or same folder).
+    Capital letters, spaces and dashes in the file name do not matter."""
     base = os.path.dirname(os.path.abspath(__file__))
     found = {}
-    for name in BG_NAMES:
-        for candidate in (os.path.join(base, "static", name), os.path.join(base, name)):
-            if os.path.exists(candidate):
-                found[name] = candidate
-                break
+    for folder in (os.path.join(base, "static"), base):
+        try:
+            entries = os.listdir(folder)
+        except OSError:
+            continue
+        for entry in entries:
+            key = re.sub(r"[\s\-_]+", "_", entry.strip().lower())
+            if key in BG_NAMES and key not in found:
+                found[key] = os.path.join(folder, entry)
     return found
 
 
@@ -658,7 +663,13 @@ with settings_menu():
         key="bg_video",
     )
     if len(bg_files) < len(BG_NAMES):
-        st.caption("Put bg_wide.mp4 and bg_portrait.mp4 in the same GitHub folder as app.py.")
+        missing = [n for n in BG_NAMES if n not in bg_files]
+        st.caption(
+            "❌ Video file not found: " + ", ".join(missing)
+            + ". Put it in the same GitHub folder as app.py."
+        )
+    else:
+        st.caption("✅ Both video files were found.")
     mic_choice = st.radio(
         "🎤 Mic language",
         ["Auto", "English", "اردو"],
@@ -719,7 +730,6 @@ BG_JS = r"""(function () {
   var box = null, vid = null, want = false, cur = "", bases = null, baseIdx = 0;
   var retryTimer = null, retryCount = 0, resizeTimer = null;
   function reduced() {
-    try { if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { return true; } } catch (e) {}
     try { if (navigator.connection && navigator.connection.saveData) { return true; } } catch (e) {}
     return false;
   }
@@ -736,6 +746,21 @@ BG_JS = r"""(function () {
   function hide() {
     root.classList.remove("qa-has-bg");
     if (box) { box.style.opacity = "0"; }
+  }
+  function note(text) {
+    var d = document.getElementById("qa-bg-note");
+    if (!d) {
+      d = document.createElement("div");
+      d.id = "qa-bg-note";
+      d.style.cssText = "position:fixed;left:50%;top:70px;transform:translateX(-50%);z-index:2000000;" +
+        "background:#2a1f55;color:#fff;padding:10px 16px;border-radius:14px;font:14px sans-serif;" +
+        "max-width:90vw;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.4)";
+      document.body.appendChild(d);
+    }
+    d.textContent = text;
+    d.style.display = "block";
+    clearTimeout(d.__t);
+    d.__t = setTimeout(function () { d.style.display = "none"; }, 7000);
   }
   function play() {
     if (!vid || !want) { return; }
@@ -761,6 +786,7 @@ BG_JS = r"""(function () {
       return;
     }
     hide();  // nothing could be loaded: keep the normal look
+    note("🎬 Background video could not be loaded (" + FILES[cur] + "). Check the file names on GitHub.");
   }
   function build() {
     if (box) { return; }
@@ -812,6 +838,7 @@ BG_JS = r"""(function () {
   }
   window.__qaBgSet = function (on) {
     want = !!on && !reduced();
+    if (on && !want) { build(); note("🎬 Background video is off because Data Saver is on in this browser."); }
     if (!want) {
       if (vid) { try { vid.pause(); } catch (e) {} }
       hide();
