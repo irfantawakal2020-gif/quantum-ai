@@ -269,21 +269,29 @@ footer { visibility: hidden; }
     z-index: 1000000;
     width: auto !important;
 }
-.st-key-qa_hist_btn button {
-    width: 52px !important;
-    height: 52px !important;
-    min-height: 52px !important;
-    padding: 0 !important;
-    border-radius: 50% !important;
-    background: rgba(255, 255, 255, 0.09) !important;
-    border: 1px solid rgba(167, 139, 250, 0.45) !important;
-    box-shadow: 0 0 16px rgba(124, 58, 237, 0.45) !important;
-    color: #f1ecff !important;
+.st-key-qa_hist_btn .qa-hist-open {
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.5rem;
+    line-height: 1;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(167, 139, 250, 0.45);
+    box-shadow: 0 0 16px rgba(124, 58, 237, 0.45);
+    color: #f1ecff;
+    cursor: pointer;
+    user-select: none;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
 }
-.st-key-qa_hist_btn button p { font-size: 1.5rem !important; margin: 0 !important; line-height: 1 !important; }
-.st-key-qa_hist_btn button:hover { border-color: #a78bfa !important; box-shadow: 0 0 22px rgba(139, 92, 246, 0.75) !important; }
+.st-key-qa_hist_btn .qa-hist-open:hover { border-color: #a78bfa; box-shadow: 0 0 22px rgba(139, 92, 246, 0.75); }
+.qa-hist-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 1.15rem; margin-bottom: 0.4rem; }
+.qa-hist-x { cursor: pointer; padding: 2px 12px; font-size: 1.2rem; border-radius: 10px; background: rgba(255, 255, 255, 0.08); }
+.st-key-qa_hist { display: none; }
+html.qa-hist-on .st-key-qa_hist { display: block; }
 .st-key-qa_hist {
     position: fixed;
     top: 4.2rem;
@@ -747,14 +755,13 @@ def render_account_menu():
 def render_history_panel():
     """The list of saved chats. Tapping one opens it and closes this panel at once;
     pressing and holding one asks to delete it (see the history script)."""
-    top_left, top_right = st.columns([4, 1])
-    top_left.markdown("#### 🕘 History")
-    if top_right.button("✕", key="hist_close"):
-        st.session_state.show_history = False
-        st.rerun()
+    st.markdown(
+        '<div class="qa-hist-head"><span>🕘 History</span>'
+        '<span class="qa-hist-x" role="button" tabindex="0">✕</span></div>',
+        unsafe_allow_html=True,
+    )
     if st.button("➕ New chat", key="hist_new", use_container_width=True):
         reset_chat_state()
-        st.session_state.show_history = False
         st.rerun()
     if not (STORE_URL and STORE_TOKEN):
         st.caption(
@@ -773,7 +780,6 @@ def render_history_panel():
         mark = "▶ " if entry.get("id") == current else ""
         if st.button(mark + (entry.get("title") or "Chat"), key="open_" + entry["id"], use_container_width=True):
             if open_chat(entry["id"]):
-                st.session_state.show_history = False
                 st.rerun()
         # hidden button: the history script presses it after "press and hold" + Delete
         if st.button("delete", key="del_" + entry["id"]):
@@ -1122,16 +1128,16 @@ try:
 except TypeError:
     hist_button_box = st.container()
 with hist_button_box:
-    if st.button("🕘", key="hist_toggle"):
-        st.session_state.show_history = not st.session_state.get("show_history", False)
-        st.rerun()
-if st.session_state.get("show_history"):
-    try:
-        hist_panel_box = st.container(key="qa_hist")
-    except TypeError:
-        hist_panel_box = st.container()
-    with hist_panel_box:
-        render_history_panel()
+    st.markdown(
+        '<div class="qa-hist-open" role="button" tabindex="0" aria-label="History">🕘</div>',
+        unsafe_allow_html=True,
+    )
+try:
+    hist_panel_box = st.container(key="qa_hist")
+except TypeError:
+    hist_panel_box = st.container()
+with hist_panel_box:
+    render_history_panel()
 
 # ---------- Background video (looping, muted, fills any screen) ----------
 BG_JS = r"""(function () {
@@ -1621,7 +1627,8 @@ PHOTO_FIX_JS = r"""(function () {
       if (!sweepTimer) { sweepTimer = setTimeout(sweepMath, 400); }
     }).observe(document.body, { childList: true, subtree: true });
   } catch (e) {}
-  // ---------- History: press and hold a chat to delete it, tap outside to close ----------
+  // ---------- History panel (opens and closes inside the page, so a running answer is not stopped) ----------
+  var root2 = document.documentElement;
   var holdTimer = null, held = false, startX = 0, startY = 0;
   function chatBox(el) { return el && el.closest ? el.closest('[class*="st-key-open_"]') : null; }
   function chatId(box) {
@@ -1632,52 +1639,81 @@ PHOTO_FIX_JS = r"""(function () {
     var d = document.getElementById("qa-del-dialog");
     if (d) { d.remove(); }
   }
-  function askDelete(box) {
-    var id = chatId(box);
-    if (!id) { return; }
+  function dialog(title, line, buttons) {
     closeDialog();
     var d = document.createElement("div");
     d.id = "qa-del-dialog";
     d.style.cssText = "position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);z-index:2000001;" +
       "background:#1c1238;color:#fff;border:1px solid #a78bfa;border-radius:16px;padding:16px 18px;" +
-      "width:min(86vw,320px);box-shadow:0 10px 40px rgba(0,0,0,.6);font:15px sans-serif;text-align:center";
+      "width:min(86vw,330px);box-shadow:0 10px 40px rgba(0,0,0,.6);font:15px sans-serif;text-align:center";
     var q = document.createElement("div");
     q.style.cssText = "font-weight:700;margin-bottom:6px";
-    q.textContent = "🗑️ Delete this chat?";
+    q.textContent = title;
     var name = document.createElement("div");
-    name.style.cssText = "opacity:.8;margin-bottom:12px;word-break:break-word";
-    name.textContent = (box.innerText || "").replace(/^▶\s*/, "").trim().slice(0, 70);
+    name.style.cssText = "opacity:.85;margin-bottom:12px;word-break:break-word";
+    name.textContent = line;
     var row = document.createElement("div");
     row.style.cssText = "display:flex;gap:10px";
-    function mk(label, bg) {
+    buttons.forEach(function (spec) {
       var b = document.createElement("button");
-      b.textContent = label;
-      b.style.cssText = "flex:1;padding:10px;border:none;border-radius:12px;color:#fff;font-size:15px;cursor:pointer;background:" + bg;
-      return b;
-    }
-    var yes = mk("Delete", "#b91c1c"), no = mk("Cancel", "#3b2a6b");
-    yes.onclick = function () {
-      var real = document.querySelector(".st-key-del_" + id + " button");
-      closeDialog();
-      if (real) { real.click(); }
-    };
-    no.onclick = closeDialog;
-    row.appendChild(yes);
-    row.appendChild(no);
+      b.textContent = spec.label;
+      b.style.cssText = "flex:1;padding:10px;border:none;border-radius:12px;color:#fff;font-size:15px;cursor:pointer;background:" + spec.bg;
+      b.onclick = function () { closeDialog(); if (spec.run) { spec.run(); } };
+      row.appendChild(b);
+    });
     d.appendChild(q); d.appendChild(name); d.appendChild(row);
     document.body.appendChild(d);
   }
+  function askDelete(box) {
+    var id = chatId(box);
+    if (!id) { return; }
+    dialog("🗑️ Delete this chat?", (box.innerText || "").replace(/^▶\s*/, "").trim().slice(0, 70), [
+      { label: "Delete", bg: "#b91c1c", run: function () {
+          var real = document.querySelector(".st-key-del_" + id + " button");
+          if (real) { real.click(); }
+        } },
+      { label: "Cancel", bg: "#3b2a6b" }
+    ]);
+  }
+  function busy() { return !!document.querySelector('[data-testid="stSpinner"]'); }
+  var GUARDED = '[class*="st-key-open_"] button, .st-key-hist_new button, .st-key-main_new_chat button, ' +
+    '.st-key-menu_logout button, [data-testid="stPopoverBody"] label, [data-testid="stPopoverBody"] button';
+  function closeHistory() { root2.classList.remove("qa-hist-on"); }
   function cancelHold() { clearTimeout(holdTimer); }
-  document.addEventListener("pointerdown", function (e) {
-    held = false;
-    var panel = document.querySelector(".st-key-qa_hist");
-    if (panel && !panel.contains(e.target) && !e.target.closest(".st-key-qa_hist_btn") &&
-        !e.target.closest("#qa-del-dialog")) {
-      var toggle = document.querySelector(".st-key-qa_hist_btn button");
-      if (toggle) { toggle.click(); }
+
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (!t || !t.closest) { return; }
+    if (t.closest(".qa-hist-open")) { root2.classList.toggle("qa-hist-on"); return; }
+    if (t.closest(".qa-hist-x")) { closeHistory(); return; }
+    // the tap that ends a long press must not open the chat
+    if (held && chatBox(t)) { held = false; e.stopPropagation(); e.preventDefault(); return; }
+    // a running answer: ask before doing something that would stop it
+    var hit = e.isTrusted ? t.closest(GUARDED) : null;
+    if (hit && busy()) {
+      e.stopPropagation();
+      e.preventDefault();
+      dialog("⏳ The answer is still being written", "Doing this now will stop it.", [
+        { label: "Wait", bg: "#3b2a6b" },
+        { label: "Do it anyway", bg: "#b91c1c", run: function () {
+            if (hit.closest('[class*="st-key-open_"], .st-key-hist_new')) { closeHistory(); }
+            hit.click();
+          } }
+      ]);
       return;
     }
-    var box = chatBox(e.target);
+    if (t.closest('[class*="st-key-open_"] button, .st-key-hist_new button')) { closeHistory(); }
+  }, true);
+
+  document.addEventListener("pointerdown", function (e) {
+    held = false;
+    var t = e.target;
+    if (root2.classList.contains("qa-hist-on") && t && t.closest &&
+        !t.closest(".st-key-qa_hist") && !t.closest(".st-key-qa_hist_btn") && !t.closest("#qa-del-dialog")) {
+      closeHistory();
+      return;
+    }
+    var box = chatBox(t);
     if (!box) { return; }
     startX = e.clientX; startY = e.clientY;
     clearTimeout(holdTimer);
@@ -1692,18 +1728,12 @@ PHOTO_FIX_JS = r"""(function () {
   document.addEventListener("pointermove", function (e) {
     if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) { cancelHold(); }
   }, true);
-  document.addEventListener("click", function (e) {
-    if (held && chatBox(e.target)) {  // the tap that ends a long press must not open the chat
-      held = false;
-      e.stopPropagation();
-      e.preventDefault();
-    }
-  }, true);
   document.addEventListener("contextmenu", function (e) {
     var box = chatBox(e.target);
     if (box) { e.preventDefault(); askDelete(box); }
   }, true);
-})();"""
+})();
+"""
 PHOTO_FIX_HTML = (
     "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded4){"
     "W.__qaPhotoFixLoaded4=true;var s=W.document.createElement('script');"
@@ -3913,7 +3943,7 @@ def show_message(role, text, image=None, key=0, svg=None, explanation=None,
 
 
 if st.session_state.messages:
-    if st.button("➕ New chat"):
+    if st.button("➕ New chat", key="main_new_chat"):
         reset_chat_state()
         st.rerun()
 else:
@@ -3935,6 +3965,16 @@ for index, message in enumerate(st.session_state.messages):
         message.get("sources"),
         message.get("images"),
     )
+
+if st.session_state.messages and st.session_state.messages[-1].get("role") == "user":
+    st.warning("⚠️ The last question did not get an answer (the page was refreshed, or you switched chat while it was thinking).")
+    if st.button("🔁 Try again", key="retry_last"):
+        last_message = st.session_state.messages[-1]
+        if last_message.get("images") and not last_message.get("described"):
+            st.session_state.retry_text = "جاری رکھیں"  # the photos are read again with this
+        else:
+            st.session_state.retry_text = st.session_state.messages.pop().get("content", "")
+        st.rerun()
 
 if pending_photos or clip_raw:
     notes = []
@@ -3973,8 +4013,11 @@ except TypeError:
 
 camera_send = bool(send_cam and cam is not None)
 
-if prompt or camera_send or send_picked or send_clip:
+retry_text = st.session_state.pop("retry_text", None)
+if prompt or camera_send or send_picked or send_clip or retry_text:
     user_text = (prompt.text if prompt else "") or ""
+    if retry_text and not user_text.strip():
+        user_text = retry_text
     files = list(getattr(prompt, "files", None) or []) if prompt else []
     images = []
 
@@ -4063,6 +4106,7 @@ if prompt or camera_send or send_picked or send_clip:
     if shown_images:
         new_message["images"] = shown_images
     st.session_state.messages.append(new_message)
+    persist_chat()
     show_message("user", new_message["content"], user_images=shown_images)
 
     photo_followup = bool(
