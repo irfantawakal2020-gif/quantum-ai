@@ -34,6 +34,8 @@ SMALL_MODEL = "openai/gpt-oss-20b"
 LOGO_FILE = "logo.png"
 MAX_HISTORY = 12
 MAX_IMAGES = 10  # photos per message
+MAX_VIDEOS = 3  # videos per message
+MAX_VIDEO_FRAMES = 12  # frames read per message (shared by all attached videos)
 
 ALLOWED_LANGS = ["english", "urdu", "hindi"]
 LANG_CODES = {"English": "en", "اردو": "ur"}
@@ -631,7 +633,7 @@ def chat_title(messages):
 def reset_chat_state():
     st.session_state.messages = []
     for key in ("video_id", "video_text", "video_title", "image_info",
-                "clip_text", "clip_name", "clip_frames", "clip_labels", "clip_turn",
+                "clip_text", "clip_name", "clip_frames", "clip_labels", "clip_turn", "clip_count",
                 "reference_info", "reference_task", "chat_summary", "summary_upto",
                 "chat_id", "qa_saved_sig"):
         st.session_state.pop(key, None)
@@ -831,8 +833,9 @@ PICKER_HTML = r"""<!DOCTYPE html>
 <script>
 var MAX_SIDE = 2560, QUALITY = 0.93, MAX_PHOTOS = 10, BIG = 2.5 * 1024 * 1024;
 var isBridge = false;
+var instanceId = "i" + Date.now() + "-" + Math.floor(Math.random() * 1000000);
 var photos = [];
-var video = null;
+var videos = [];
 var msg = document.getElementById("msg");
 var thumbs = document.getElementById("thumbs");
 var clearBtn = document.getElementById("clear");
@@ -844,7 +847,7 @@ function resize() {
   post("streamlit:setFrameHeight", { height: isBridge ? 1 : Math.max(64, document.documentElement.scrollHeight + 4) });
 }
 function publish() {
-  post("streamlit:setComponentValue", { value: { photos: photos, video: video }, dataType: "json" });
+  post("streamlit:setComponentValue", { value: { photos: photos, video: videos.length ? videos[0] : null, videos: videos }, dataType: "json" });
 }
 function draw() {
   thumbs.innerHTML = "";
@@ -935,11 +938,21 @@ window.addEventListener("message", function (event) {
     isBridge = !!(d.args && d.args.bridge);
     if (isBridge) {
       document.body.style.display = "none";
-      try { window.parent.__qaBridgeReady = true; window.parent.__qaBridgeCount = photos.length; } catch (e) {}
+      try {
+        window.parent.__qaBridgeReady = true;
+        window.parent.__qaBridgeCount = photos.length;
+        if (window.parent.__qaTrayInstance) { window.parent.__qaTrayInstance(instanceId); }
+      } catch (e) {}
     }
     resize();
   } else if (d.qaVideo && isBridge) {
-    video = d.qaVideo;
+    if (videos.length < 3) { videos.push(d.qaVideo); }
+    publish();
+  } else if (d.qaRemove && isBridge) {
+    var rid = d.qaRemove;
+    photos = photos.filter(function (p) { return p.id !== rid; });
+    videos = videos.filter(function (v) { return v.id !== rid; });
+    try { window.parent.__qaBridgeCount = photos.length; } catch (e) {}
     publish();
   } else if (d.qaPhotos && isBridge) {
     d.qaPhotos.forEach(function (p) { if (photos.length < MAX_PHOTOS) { photos.push(p); } });
@@ -971,6 +984,46 @@ def background_video_files():
             if key in BG_NAMES and key not in found:
                 found[key] = os.path.join(folder, entry)
     return found
+
+
+def merge_clip_raws(items):
+    """One or several attached videos (as sent by the phone) joined into a single video job.
+    Every video gets a fair share of the frames, so three videos are read as fast as one."""
+    clips = [c for c in (items or []) if isinstance(c, dict) and c.get("frames")][:MAX_VIDEOS]
+    if not clips:
+        return None
+    if len(clips) == 1:
+        single = dict(clips[0])
+        single["count"] = 1
+        single["audios"] = [{"label": "", "data": single["audio"]}] if single.get("audio") else []
+        return single
+    per = max(3, MAX_VIDEO_FRAMES // len(clips))
+    frames, audios, names, notes = [], [], [], []
+    total = 0.0
+    for number, one in enumerate(clips, 1):
+        picked = list(one.get("frames") or [])
+        if len(picked) > per:  # keep evenly spaced frames
+            picked = [picked[int(i * len(picked) / per)] for i in range(per)]
+        for frame in picked:
+            frames.append({"t": frame.get("t", 0), "data": frame.get("data"), "v": number})
+        names.append(str(one.get("name") or "video")[:30])
+        try:
+            total += float(one.get("duration") or 0)
+        except Exception:
+            pass
+        if one.get("audio"):
+            audios.append({"label": "Video %d" % number, "data": one["audio"]})
+        elif one.get("audioNote"):
+            notes.append("video %d: %s" % (number, one["audioNote"]))
+    return {
+        "name": " + ".join(names),
+        "duration": total,
+        "frames": frames[:MAX_VIDEO_FRAMES],
+        "audio": audios[0]["data"] if audios else None,
+        "audios": audios,
+        "audioNote": "; ".join(notes),
+        "count": len(clips),
+    }
 
 
 def make_photo_picker():
@@ -1038,8 +1091,10 @@ if photo_picker is not None:  # hidden copy of the picker: receives photos chose
                 pending_photos.append(base64.b64decode(item["data"].split(",", 1)[1]))
             except Exception:
                 pass
-        if isinstance(bridge_value.get("video"), dict) and bridge_value["video"].get("frames"):
-            clip_raw = bridge_value["video"]
+        raw_videos = bridge_value.get("videos")
+        if not isinstance(raw_videos, list):
+            raw_videos = [bridge_value.get("video")]
+        clip_raw = merge_clip_raws(raw_videos)
 with settings_menu():
     st.markdown("#### ⚙️ Settings")
     try:
@@ -1307,9 +1362,9 @@ if speak_on:
 
 # ---------- Phone photos: sent as plain base64 text so no upload filter can refuse them ----------
 PHOTO_FIX_JS = r"""(function () {
-  if (window.__qaPhotoFix4) { return; }
-  window.__qaPhotoFix4 = true;
-  var BIG = 2.5 * 1024 * 1024;  // only photos above 2.5 MB are shrunk
+  if (window.__qaPhotoFix4 || window.__qaPhotoFix5) { return; }
+  window.__qaPhotoFix5 = true;
+  var BIG = 1.2 * 1024 * 1024;  // only photos above 1.2 MB are shrunk (smaller upload = faster send)
   var MAX = 2560, MAXN = 10;
   var TYPES = { jpg: 1, jpeg: 1, jpe: 1, jfif: 1, png: 1, webp: 1, gif: 1, bmp: 1,
     heic: 1, heif: 1, avif: 1, tif: 1, tiff: 1 };
@@ -1322,7 +1377,7 @@ PHOTO_FIX_JS = r"""(function () {
     if (!d) {
       d = document.createElement("div");
       d.id = "qa-toast";
-      d.style.cssText = "position:fixed;left:50%;bottom:120px;transform:translateX(-50%);" +
+      d.style.cssText = "position:fixed;left:50%;top:64px;transform:translateX(-50%);" +
         "background:#2a1f55;color:#fff;padding:10px 16px;border-radius:14px;z-index:2000000;" +
         "font:15px sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.4);max-width:86vw;text-align:center";
       document.body.appendChild(d);
@@ -1368,20 +1423,20 @@ PHOTO_FIX_JS = r"""(function () {
           x.fillStyle = "#fff";
           x.fillRect(0, 0, c.width, c.height);
           x.drawImage(im, 0, 0, c.width, c.height);
-          res(looksBlank(c) ? null : c.toDataURL("image/jpeg", 0.93));
+          res(looksBlank(c) ? null : c.toDataURL("image/jpeg", 0.9));
         } catch (e) { res(null); }
       };
       im.onerror = function () { res(null); };
       im.src = u;
     });
   }
-  function prep(file, i) {
+  function prep(file, i, id) {
     var first = file.size > BIG ? shrinkBig(file) : Promise.resolve(null);
     return first.then(function (small) {
       return small || readUrl(file);
     }).then(function (data) {
       if (!data || data.length < 200) { return null; }
-      return { id: Date.now() + "-" + i, name: file.name || "photo", data: data };
+      return { id: id || (Date.now() + "-" + i), name: file.name || "photo", data: data };
     }).catch(function () { return null; });
   }
   function sendToBridge(photos) {
@@ -1415,7 +1470,7 @@ PHOTO_FIX_JS = r"""(function () {
     try { v.currentTime = t; } catch (e) { return Promise.resolve(false); }
     return p;
   }
-  function grabFrames(file) {
+  function grabFrames(file, maxN) {
     var url = URL.createObjectURL(file);
     var v = document.createElement("video");
     v.muted = true;
@@ -1430,6 +1485,7 @@ PHOTO_FIX_JS = r"""(function () {
         return { error: "This browser cannot open this video format." };
       }
       var n = dur <= 6 ? 4 : dur <= 15 ? 5 : dur <= 40 ? 6 : dur <= 90 ? 8 : 10;
+      if (maxN && n > maxN) { n = maxN; }
       var scale = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight));
       var w = Math.max(1, Math.round(v.videoWidth * scale));
       var h = Math.max(1, Math.round(v.videoHeight * scale));
@@ -1506,7 +1562,7 @@ PHOTO_FIX_JS = r"""(function () {
     }
     return buf;
   }
-  function grabAudio(file) {
+  function grabAudio(file, capSecs) {
     if (file.size > 100 * 1024 * 1024) { return Promise.resolve({ note: "sound skipped: file too large" }); }
     var Ctx = window.AudioContext || window.webkitAudioContext;
     var Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
@@ -1518,7 +1574,7 @@ PHOTO_FIX_JS = r"""(function () {
         if (p && p.catch) { p.catch(rej); }
       }).then(function (audio) {
         try { ctx.close(); } catch (e) {}
-        var secs = Math.min(audio.duration, 480);  // first 8 minutes
+        var secs = Math.min(audio.duration, capSecs || 480);  // first 8 minutes (less when several videos)
         var off = new Off(1, Math.max(1, Math.ceil(secs * 16000)), 16000);
         var src = off.createBufferSource();
         src.buffer = audio;
@@ -1535,11 +1591,12 @@ PHOTO_FIX_JS = r"""(function () {
       });
     }).catch(function () { return { note: "sound could not be read" }; });
   }
-  function readVideo(file) {
-    return grabFrames(file).then(function (r) {
+  function readVideo(file, opts) {
+    opts = opts || {};
+    return grabFrames(file, opts.maxN).then(function (r) {
       if (r.error) { return r; }
       toast("🔊 Reading the sound...");
-      return grabAudio(file).then(function (a) {
+      return grabAudio(file, opts.audioSecs).then(function (a) {
         return { name: file.name || "video", duration: r.duration, frames: r.frames,
           audio: a.audio || null, audioNote: a.note || "" };
       });
@@ -1552,34 +1609,285 @@ PHOTO_FIX_JS = r"""(function () {
       try { frames[i].contentWindow.postMessage({ qaVideo: video }, "*"); } catch (e) {}
     }
   }
+  // ---------- Attachment tray: always visible above the message box, shows what is attached ----------
+  var MAXV = 3;
+  var tray = null, trayRow = null, trayInfo = null, trayItems = [], trayInst = null, trayTimer = null, traySeq = 0;
+  function sendRemoveToBridge(id) {
+    var frames = document.querySelectorAll("iframe");
+    for (var i = 0; i < frames.length; i++) {
+      try { frames[i].contentWindow.postMessage({ qaRemove: id }, "*"); } catch (e) {}
+    }
+  }
+  function trayStyle() {
+    if (document.getElementById("qa-tray-style")) { return; }
+    var s = document.createElement("style");
+    s.id = "qa-tray-style";
+    s.textContent = "@keyframes qaspin{to{transform:rotate(360deg)}}" +
+      "#qa-tray{position:fixed;left:50%;transform:translateX(-50%);width:min(96vw,720px);z-index:1000001;" +
+      "background:#1c1238;color:#fff;border:1px solid #8b5cf6;border-radius:16px;padding:8px 10px;" +
+      "box-shadow:0 6px 24px rgba(0,0,0,.55);font:14px sans-serif;display:none;box-sizing:border-box}" +
+      "#qa-tray .qa-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}" +
+      "#qa-tray .qa-info{flex:1;min-width:0;line-height:1.35}" +
+      "#qa-tray .qa-sub{font-size:12.5px;opacity:.85}" +
+      "#qa-tray .qa-clear{background:#3b2a6b;color:#fff;border:none;border-radius:12px;padding:6px 10px;font-size:13px;cursor:pointer;flex:0 0 auto}" +
+      "#qa-tray .qa-row{display:flex;gap:8px;overflow-x:auto;padding:2px 0}" +
+      "#qa-tray .qa-it{position:relative;flex:0 0 auto;width:68px;height:68px;border-radius:10px;overflow:hidden;" +
+      "border:2px solid #8b5cf6;background:#2a1f55;display:flex;align-items:center;justify-content:center;font-size:26px}" +
+      "#qa-tray .qa-it.err{border-color:#ef4444}" +
+      "#qa-tray .qa-it img{width:100%;height:100%;object-fit:cover;display:block}" +
+      "#qa-tray .qa-x{position:absolute;top:2px;right:2px;width:22px;height:22px;border-radius:50%;border:none;" +
+      "background:rgba(0,0,0,.75);color:#fff;font-size:13px;line-height:22px;padding:0;cursor:pointer;z-index:3}" +
+      "#qa-tray .qa-busy{position:absolute;left:0;top:0;right:0;bottom:0;background:rgba(20,10,50,.6);" +
+      "display:flex;align-items:center;justify-content:center;z-index:2}" +
+      "#qa-tray .qa-spin{width:22px;height:22px;border:3px solid #c4b5fd;border-top-color:transparent;" +
+      "border-radius:50%;animation:qaspin .8s linear infinite}" +
+      "#qa-tray .qa-ok{position:absolute;left:3px;bottom:3px;background:#16a34a;color:#fff;border-radius:8px;" +
+      "font-size:11px;padding:0 5px;z-index:2}" +
+      "#qa-tray .qa-vid{position:absolute;right:3px;bottom:3px;font-size:14px;z-index:2;color:#fff;" +
+      "text-shadow:0 0 4px #000}";
+    document.head.appendChild(s);
+  }
+  function placeTray() {
+    if (!tray) { return; }
+    var h = 90;
+    try {
+      var b = document.querySelector('[data-testid="stBottom"]');
+      if (b) { h = Math.round(b.getBoundingClientRect().height); }
+    } catch (e) {}
+    tray.style.bottom = (h + 8) + "px";
+  }
+  function trayCounts() {
+    var c = { photos: 0, videos: 0, busy: 0, err: 0 };
+    trayItems.forEach(function (it) {
+      if (it.state === "err") { c.err++; return; }
+      if (it.kind === "video") { c.videos++; } else { c.photos++; }
+      if (it.state === "busy") { c.busy++; }
+    });
+    return c;
+  }
+  function trayRender() {
+    trayStyle();
+    if (!tray) {
+      tray = document.createElement("div");
+      tray.id = "qa-tray";
+      var head = document.createElement("div");
+      head.className = "qa-head";
+      trayInfo = document.createElement("div");
+      trayInfo.className = "qa-info";
+      var clr = document.createElement("button");
+      clr.className = "qa-clear";
+      clr.textContent = "🗑️ Clear all";
+      clr.onclick = function (e) { e.preventDefault(); trayClearAll(); };
+      head.appendChild(trayInfo);
+      head.appendChild(clr);
+      trayRow = document.createElement("div");
+      trayRow.className = "qa-row";
+      tray.appendChild(head);
+      tray.appendChild(trayRow);
+      document.body.appendChild(tray);
+      window.addEventListener("resize", placeTray);
+    }
+    if (!trayItems.length) {
+      tray.style.display = "none";
+      trayRow.innerHTML = "";
+      if (trayTimer) { clearInterval(trayTimer); trayTimer = null; }
+      return;
+    }
+    tray.style.display = "block";
+    var c = trayCounts();
+    var parts = [];
+    if (c.photos) { parts.push("📷 " + c.photos + (c.photos > 1 ? " photos" : " photo")); }
+    if (c.videos) { parts.push("🎞️ " + c.videos + (c.videos > 1 ? " videos" : " video")); }
+    if (c.err) { parts.push("⚠️ " + c.err + " failed"); }
+    trayInfo.innerHTML = "";
+    var l1 = document.createElement("div");
+    l1.style.fontWeight = "700";
+    l1.textContent = parts.join("  +  ");
+    var l2 = document.createElement("div");
+    l2.className = "qa-sub";
+    l2.textContent = c.busy ? "⏳ Getting ready... please wait a moment before sending" :
+      "✅ Attached. Now type your question and press send";
+    trayInfo.appendChild(l1);
+    trayInfo.appendChild(l2);
+    trayRow.innerHTML = "";
+    trayItems.forEach(function (it) {
+      var box = document.createElement("div");
+      box.className = "qa-it" + (it.state === "err" ? " err" : "");
+      if (it.state === "err") {
+        box.textContent = "⚠️";
+      } else if (it.thumb) {
+        var im = document.createElement("img");
+        im.src = it.thumb;
+        box.appendChild(im);
+      } else {
+        box.textContent = it.kind === "video" ? "🎞️" : "🖼️";
+      }
+      if (it.state === "busy") {
+        var bz = document.createElement("div");
+        bz.className = "qa-busy";
+        var sp = document.createElement("div");
+        sp.className = "qa-spin";
+        bz.appendChild(sp);
+        box.appendChild(bz);
+      } else if (it.state === "ready") {
+        var ok = document.createElement("div");
+        ok.className = "qa-ok";
+        ok.textContent = "✓";
+        box.appendChild(ok);
+      }
+      if (it.kind === "video" && it.thumb && it.state !== "err") {
+        var vi = document.createElement("div");
+        vi.className = "qa-vid";
+        vi.textContent = "▶";
+        box.appendChild(vi);
+      }
+      var x = document.createElement("button");
+      x.className = "qa-x";
+      x.textContent = "✕";
+      x.onclick = (function (id) {
+        return function (e) { e.stopPropagation(); e.preventDefault(); trayRemove(id); };
+      })(it.id);
+      box.appendChild(x);
+      trayRow.appendChild(box);
+    });
+    placeTray();
+    if (!trayTimer) { trayTimer = setInterval(placeTray, 600); }
+  }
+  function trayAdd(kind, name) {
+    traySeq++;
+    var it = {
+      id: (kind === "video" ? "v" : "p") + Date.now() + "-" + traySeq,
+      kind: kind, name: name, state: "busy", thumb: null, cancelled: false
+    };
+    trayItems.push(it);
+    trayRender();
+    return it;
+  }
+  function trayRemove(id) {
+    var k, found = null;
+    for (k = 0; k < trayItems.length; k++) {
+      if (trayItems[k].id === id) { found = trayItems[k]; break; }
+    }
+    if (!found) { return; }
+    found.cancelled = true;
+    trayItems.splice(k, 1);
+    sendRemoveToBridge(id);
+    trayRender();
+  }
+  function trayClearAll() {
+    trayItems.slice().forEach(function (it) { trayRemove(it.id); });
+  }
+  function trayFail(it, text) {
+    it.state = "err";
+    trayRender();
+    if (text) { toast("⚠️ " + text); }
+    setTimeout(function () { trayRemove(it.id); }, 4500);
+  }
+  // the bridge in the page tells us when a new message started (it was reset after sending)
+  window.__qaTrayInstance = function (id) {
+    if (trayInst && trayInst !== id) {
+      trayItems = trayItems.filter(function (it) { return it.state === "busy"; });
+      trayRender();
+    }
+    trayInst = id;
+  };
+  function thumbOf(file) {
+    return new Promise(function (res) {
+      var u = null;
+      try {
+        u = URL.createObjectURL(file);
+        var im = new Image();
+        im.onload = function () {
+          try {
+            var k = Math.min(1, 140 / Math.max(im.naturalWidth, im.naturalHeight));
+            var c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(im.naturalWidth * k));
+            c.height = Math.max(1, Math.round(im.naturalHeight * k));
+            c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+            res(c.toDataURL("image/jpeg", 0.7));
+          } catch (e) { res(null); }
+          try { URL.revokeObjectURL(u); } catch (e2) {}
+        };
+        im.onerror = function () { res(null); try { URL.revokeObjectURL(u); } catch (e3) {} };
+        im.src = u;
+      } catch (e4) { res(null); }
+    });
+  }
+  function blockIfBusy(e) {
+    if (!trayCounts().busy) { return; }
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    toast("⏳ Files are still getting ready. Please wait a moment, then send.");
+  }
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) { return; }
+    var t = e.target;
+    if (t && t.closest && t.closest('[data-testid="stChatInput"]')) { blockIfBusy(e); }
+  }, true);
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (t && t.closest && t.closest('[data-testid="stChatInputSubmitButton"]')) { blockIfBusy(e); }
+  }, true);
+
   function addPhotos(imgs) {
-    var room = MAXN - (window.__qaBridgeCount || 0);
+    var have = 0;
+    trayItems.forEach(function (it) { if (it.kind === "photo" && it.state !== "err") { have++; } });
+    var room = MAXN - have;
     if (room <= 0) {
       toast("Only " + MAXN + " photos at a time. Send these first.");
       return Promise.resolve();
     }
-    var tooMany = imgs.length > room;
-    toast("⏳ Adding photo...");
-    return Promise.all(imgs.slice(0, room).map(prep)).then(function (out) {
-      var ok = out.filter(Boolean);
-      if (ok.length) {
-        sendToBridge(ok);
-        window.__qaBridgeCount = (window.__qaBridgeCount || 0) + ok.length;
-        toast(tooMany ? "✅ " + ok.length + " attached (max " + MAXN + " photos)" : "✅ " + ok.length + " photo(s) attached");
-      } else {
-        toast("⚠️ Could not read this photo");
-      }
+    if (imgs.length > room) { toast("Only " + MAXN + " photos at a time. The first " + room + " were added."); }
+    var take = imgs.slice(0, room);
+    var made = take.map(function (f) { return trayAdd("photo", f.name || "photo"); });
+    var chain = Promise.resolve();  // small previews, one after another (keeps the phone's memory low)
+    made.forEach(function (it, i) {
+      chain = chain.then(function () { return thumbOf(take[i]); }).then(function (u) {
+        if (u && !it.cancelled) { it.thumb = u; trayRender(); }
+      });
+    });
+    return Promise.all(take.map(function (f, i) { return prep(f, i, made[i].id); })).then(function (out) {
+      var good = [];
+      out.forEach(function (p, i) {
+        if (made[i].cancelled) { return; }
+        if (p) { good.push(p); made[i].state = "ready"; } else { trayFail(made[i], "Could not read " + (take[i].name || "this photo")); }
+      });
+      if (good.length) { sendToBridge(good); }
+      trayRender();
     });
   }
-  function addVideo(file) {
-    toast("🎞️ Reading video...");
-    return readVideo(file).then(function (r) {
-      if (r.error) { toast("⚠️ " + r.error); return; }
-      sendVideoToBridge(r);
-      var extra = r.audio ? ", with sound" : (r.audioNote ? ", " + r.audioNote : "");
-      toast("✅ Video attached (" + r.frames.length + " frames" + extra + ")");
-    }).catch(function () { toast("⚠️ Could not read this video"); });
+  function addVideos(files) {
+    var have = 0;
+    trayItems.forEach(function (it) { if (it.kind === "video" && it.state !== "err") { have++; } });
+    var room = MAXV - have;
+    if (room <= 0) {
+      toast("Only " + MAXV + " videos at a time. Send these first.");
+      return Promise.resolve();
+    }
+    if (files.length > room) { toast("Only " + MAXV + " videos at a time. The first " + room + " were added."); }
+    var take = files.slice(0, room);
+    var total = have + take.length;
+    var opts = { maxN: Math.max(3, Math.ceil(12 / total)), audioSecs: Math.max(90, Math.floor(480 / total)) };
+    var made = take.map(function (f) { return trayAdd("video", f.name || "video"); });
+    var chain = Promise.resolve();  // videos are read one after another
+    take.forEach(function (f, i) {
+      var it = made[i];
+      chain = chain.then(function () {
+        if (it.cancelled) { return; }
+        return readVideo(f, opts).then(function (r) {
+          if (it.cancelled) { return; }
+          if (r.error) { trayFail(it, r.error); return; }
+          r.id = it.id;
+          try { it.thumb = r.frames[Math.floor(r.frames.length / 2)].data; } catch (e) {}
+          sendVideoToBridge(r);
+          it.state = "ready";
+          trayRender();
+        }).catch(function () { if (!it.cancelled) { trayFail(it, "Could not read this video"); } });
+      });
+    });
+    return chain;
   }
+
   document.addEventListener("change", function (ev) {
     var t = ev.target;
     if (!t || t.tagName !== "INPUT" || t.type !== "file" || t.__qaBusy4) { return; }
@@ -1591,7 +1899,7 @@ PHOTO_FIX_JS = r"""(function () {
     ev.stopImmediatePropagation();
     ev.preventDefault();
     var jobs = [];
-    if (vids.length) { jobs.push(addVideo(vids[0])); }
+    if (vids.length) { jobs.push(addVideos(vids)); }
     if (imgs.length) { jobs.push(addPhotos(imgs)); }
     Promise.all(jobs).then(function () {
       try { t.value = ""; } catch (e) {}
@@ -1735,8 +2043,8 @@ PHOTO_FIX_JS = r"""(function () {
 })();
 """
 PHOTO_FIX_HTML = (
-    "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded4){"
-    "W.__qaPhotoFixLoaded4=true;var s=W.document.createElement('script');"
+    "<script>try{var W=window.parent;if(!W.__qaPhotoFixLoaded5){"
+    "W.__qaPhotoFixLoaded5=true;var s=W.document.createElement('script');"
     "s.textContent=" + json.dumps(PHOTO_FIX_JS) + ";W.document.head.appendChild(s);}}"
     "catch(e){}</script>"
 )
@@ -3365,14 +3673,14 @@ def read_photo(data, question):
     return (best, "") if best else ("", error)
 
 
-def describe_images(images, question, on_progress=None, labels=None, kind="photo"):
+def describe_images(images, question, on_progress=None, labels=None, kind="photo", limit=None):
     """Reads each photo separately (keeps every request under the token limit).
 
     Several photos are read at the same time, and the slow "retry rotated" step is
     used only when there are 3 photos or fewer, so 10 photos do not take minutes."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    items = list(enumerate(images[:MAX_IMAGES], 1))
+    items = list(enumerate(images[: (limit or MAX_IMAGES)], 1))
     retry_rotated = len(items) <= 3 and kind == "photo"
 
     def work(data):
@@ -3754,31 +4062,40 @@ def fmt_time(seconds):
 
 
 def decode_clip(raw):
-    """Frames (JPEG bytes), their time labels and the sound (WAV bytes) of an uploaded video."""
-    frames, labels = [], []
-    for item in (raw.get("frames") or [])[:MAX_IMAGES]:
+    """Frames (JPEG bytes), their time labels and the sound (WAV bytes) of the uploaded video(s)."""
+    frames, labels, firsts, seen = [], [], [], set()
+    for item in (raw.get("frames") or [])[:MAX_VIDEO_FRAMES]:
         try:
             frames.append(base64.b64decode(item["data"].split(",", 1)[1]))
-            labels.append(fmt_time(item.get("t", 0)))
+            label = fmt_time(item.get("t", 0))
+            if item.get("v"):
+                label = "Video %d · %s" % (item["v"], label)
+            labels.append(label)
+            if item.get("v", 1) not in seen:
+                seen.add(item.get("v", 1))
+                firsts.append(len(frames) - 1)
         except Exception:
             pass
-    audio = None
-    if raw.get("audio"):
+    audios = []
+    for entry in (raw.get("audios") or []):
         try:
-            audio = base64.b64decode(raw["audio"].split(",", 1)[1])
+            audios.append((str(entry.get("label") or ""), base64.b64decode(entry["data"].split(",", 1)[1])))
         except Exception:
-            audio = None
+            pass
     try:
         duration = float(raw.get("duration") or 0)
     except Exception:
         duration = 0.0
     return {
-        "name": str(raw.get("name") or "video")[:80],
+        "name": str(raw.get("name") or "video")[:120],
         "duration": duration,
         "frames": frames,
         "labels": labels,
-        "audio": audio,
+        "firsts": firsts or ([0] if frames else []),
+        "audio": audios[0][1] if audios else None,
+        "audios": audios,
         "audio_note": str(raw.get("audioNote") or ""),
+        "count": int(raw.get("count") or 1),
     }
 
 
@@ -3807,7 +4124,10 @@ def clip_block(limit):
     if not text:
         return ""
     return (
-        "The user uploaded a VIDEO file (" + st.session_state.get("clip_name", "video")
+        ("The user uploaded " + str(st.session_state.get("clip_count", 1))
+         + " VIDEO files (" if st.session_state.get("clip_count", 1) > 1
+         else "The user uploaded a VIDEO file (")
+        + st.session_state.get("clip_name", "video")
         + "). It was analysed in two parts: a vision model described frames taken at "
         "evenly spaced times, and the sound was turned into text by speech "
         "recognition. You DO have this analysis, so use it.\n\n"
@@ -3821,7 +4141,10 @@ def clip_block(limit):
         "that time. You saw only some frames, not every second: if asked about something "
         "between frames, say it was not captured. Never identify real people from their "
         "faces. Names in the speech text may be misheard: keep them as written and say "
-        "so if one looks wrong. If the user gave no real question, write a detailed "
+        "so if one looks wrong. When several videos were sent, every frame label says "
+        "which video it belongs to (Video 1, Video 2...): consider ALL the videos, "
+        "compare or combine them when the user asks, and say which video you mean. "
+        "If the user gave no real question, write a detailed "
         "timeline of the video in Urdu script (what is seen and what is said, with "
         "times). Do not invent things that are not in the analysis."
     )
@@ -3981,15 +4304,21 @@ if pending_photos or clip_raw:
     if pending_photos:
         notes.append("📎 %d photo(s)" % len(pending_photos))
     if clip_raw:
-        notes.append(
-            "🎞️ video %s (%s, %d frames%s)"
-            % (
-                str(clip_raw.get("name") or "")[:30],
-                fmt_time(clip_raw.get("duration", 0)),
-                len(clip_raw.get("frames") or []),
-                ", with sound" if clip_raw.get("audio") else "",
+        if clip_raw.get("count", 1) > 1:
+            notes.append(
+                "🎞️ %d videos (%s)"
+                % (clip_raw.get("count", 1), str(clip_raw.get("name") or "")[:60])
             )
-        )
+        else:
+            notes.append(
+                "🎞️ video %s (%s, %d frames%s)"
+                % (
+                    str(clip_raw.get("name") or "")[:30],
+                    fmt_time(clip_raw.get("duration", 0)),
+                    len(clip_raw.get("frames") or []),
+                    ", with sound" if clip_raw.get("audio") else "",
+                )
+            )
     st.caption(" + ".join(notes) + " attached. Type your question below and send.")
     if clip_raw:
         send_clip = st.button(
@@ -4101,7 +4430,9 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
         new_message["content"] = (
             user_text + "\n\n🎞️ " + clip["name"] + " (" + fmt_time(clip["duration"]) + ")"
         )
-        shown_images = images + clip["frames"][:1]
+        shown_images = images + [
+            clip["frames"][i] for i in clip["firsts"] if i < len(clip["frames"])
+        ]
         new_message["described"] = True  # the video is read in this same run
     if shown_images:
         new_message["images"] = shown_images
@@ -4214,12 +4545,12 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                         clip_slot = st.empty()
                         from concurrent.futures import ThreadPoolExecutor as _Pool
 
-                        with _Pool(max_workers=1) as _sound_pool:
+                        with _Pool(max_workers=max(1, len(clip["audios"]))) as _sound_pool:
                             # the sound is turned into text while the frames are being read
-                            sound_job = (
-                                _sound_pool.submit(transcribe_clip, clip["audio"])
-                                if clip["audio"] else None
-                            )
+                            sound_jobs = [
+                                (label, _sound_pool.submit(transcribe_clip, data))
+                                for label, data in clip["audios"]
+                            ]
                             frame_text, frame_err = describe_images(
                                 clip["frames"],
                                 user_text,
@@ -4228,16 +4559,34 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                                 ),
                                 labels=clip["labels"],
                                 kind="video",
+                                limit=MAX_VIDEO_FRAMES,
                             ) or ("", "no result")
                             spoken_text, speech_err = "", ""
-                            if sound_job is not None:
+                            if sound_jobs:
                                 clip_slot.caption("🔊 Finishing the sound...")
-                                spoken_text, speech_err = sound_job.result()
+                                spoken_parts, speech_errors = [], []
+                                for label, job in sound_jobs:
+                                    part_text, part_err = job.result()
+                                    if part_text:
+                                        spoken_parts.append(
+                                            (label + ":\n" if label and len(sound_jobs) > 1 else "")
+                                            + part_text[: max(1500, 4500 // len(sound_jobs))]
+                                        )
+                                    elif part_err:
+                                        speech_errors.append(part_err)
+                                spoken_text = "\n\n".join(spoken_parts)
+                                speech_err = "; ".join(speech_errors)
                         clip_slot.empty()
                         if frame_text or spoken_text:
                             sections = re.split(r"\n\n(?=FRAME at )", frame_text)
                             frame_text = "\n\n".join(s[:900] for s in sections)
-                            parts = ["VIDEO FILE: %s, length %s" % (clip["name"], fmt_time(clip["duration"]))]
+                            parts = [
+                                (
+                                    "VIDEO FILE: %s, length %s"
+                                    if clip["count"] == 1
+                                    else "%d VIDEO FILES: %%s, total length %%s" % clip["count"]
+                                ) % (clip["name"], fmt_time(clip["duration"]))
+                            ]
                             seen_text = []
                             for section in sections:
                                 found = re.search(
@@ -4264,6 +4613,7 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                                 )
                             st.session_state.clip_text = "\n\n".join(parts)
                             st.session_state.clip_name = clip["name"]
+                            st.session_state.clip_count = clip["count"]
                             st.session_state.clip_frames = clip["frames"]
                             st.session_state.clip_labels = clip["labels"]
                             st.session_state.clip_turn = len(st.session_state.messages)
@@ -4309,6 +4659,15 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                                 "analyzed. Do NOT guess what it shows; tell the "
                                 "user honestly that the photo could not be read."
                             )
+                    n_media = len(images) + (clip["count"] if clip else 0)
+                    if n_media > 1:
+                        extra += (
+                            "\n\nThe user sent several files together (%d photos and %d videos). "
+                            "Think about ALL of them together before answering: refer to each one "
+                            "by its number (Photo 1, Video 2...), compare them or find what links "
+                            "them when that helps, and do not skip any file. Answer exactly what "
+                            "the user asked." % (len(images), clip["count"] if clip else 0)
+                        )
                     vid = find_youtube_id(user_text)
                     if vid and vid != st.session_state.get("video_id"):
                         for key in ("video_id", "video_text", "video_title"):
@@ -4443,8 +4802,10 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                             3500 if video_limit >= VIDEO_CTX_CHARS else 1500,
                             fresh_reference,
                         )
+                        many_videos = st.session_state.get("clip_count", 1) > 1
                         clip_text = clip_block(
-                            9000 if video_limit >= VIDEO_CTX_CHARS else 1800
+                            (12000 if many_videos else 9000)
+                            if video_limit >= VIDEO_CTX_CHARS else (2400 if many_videos else 1800)
                         )
                         prefix = "\n\n".join(
                             t for t in (video_text, clip_text, image_text) if t
