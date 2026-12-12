@@ -193,6 +193,40 @@ footer { visibility: hidden; }
 .element-container:has(.qa-u) {
     display: none;
 }
+[data-testid="stElementContainer"]:has(.qa-new),
+.element-container:has(.qa-new) {
+    display: none;
+}
+/* A new answer from the AI appears part by part (paragraph, list item, table, formula...) */
+@keyframes qaReveal {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+@keyframes qaBubbleIn {
+    from { opacity: 0; transform: translateY(14px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+[data-testid="stChatMessage"]:has(.qa-new) {
+    animation: qaBubbleIn 0.45s ease-out both;
+}
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > * {
+    animation: qaReveal 0.6s ease-out both;
+}
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(1) { animation-delay: 0.05s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(2) { animation-delay: 0.18s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(3) { animation-delay: 0.31s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(4) { animation-delay: 0.44s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(5) { animation-delay: 0.57s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(6) { animation-delay: 0.70s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(7) { animation-delay: 0.83s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(8) { animation-delay: 0.96s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(n+9) { animation-delay: 1.05s; }
+@media (prefers-reduced-motion: reduce) {
+    [data-testid="stChatMessage"]:has(.qa-new),
+    [data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > * {
+        animation: none;
+    }
+}
 .katex-display {
     overflow-x: auto;
     overflow-y: hidden;
@@ -5013,6 +5047,7 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                 with speak_box:
                     components.html(speak_html(answer), height=48)
             with text_box:
+                st.markdown('<span class="qa-new"></span>', unsafe_allow_html=True)
                 st.markdown(tidy_text(answer))
                 if search_note:
                     st.caption(search_note)
