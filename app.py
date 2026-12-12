@@ -1974,7 +1974,18 @@ PHOTO_FIX_JS = r"""(function () {
     var dt = ev.dataTransfer;
     if (!dt || !dt.files || !dt.files.length) { return; }
     if (takeDropped(Array.prototype.slice.call(dt.files), ev)) {
-      try { (t || document).dispatchEvent(new Event("dragleave", { bubbles: true })); } catch (e) {}
+      // The page's own drop zone never saw this drop, so it would stay stuck on "Drag and drop
+      // files here" and cover the message box. An empty drop tells it the drag is over.
+      var where = t || document;
+      [0, 400, 1500].forEach(function (delay) {
+        setTimeout(function () {
+          var fake = null;
+          try { fake = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }); } catch (e1) {}
+          if (!fake) { fake = new Event("drop", { bubbles: true, cancelable: true }); }
+          try { where.dispatchEvent(fake); } catch (e2) {}
+          try { where.dispatchEvent(new Event("dragleave", { bubbles: true })); } catch (e3) {}
+        }, delay);
+      });
     }
   }, true);
   document.addEventListener("paste", function (ev) {
