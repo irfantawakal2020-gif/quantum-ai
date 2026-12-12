@@ -1945,6 +1945,44 @@ PHOTO_FIX_JS = r"""(function () {
     });
   }, true);
 
+  // Files dragged with the mouse (laptop) or pasted: the same path as the + button.
+  function takeDropped(list, ev) {
+    var vids = list.filter(isVideo);
+    var imgs = list.filter(function (f) { return !isVideo(f) && isImg(f); });
+    var other = list.length - vids.length - imgs.length;
+    if ((!vids.length && !imgs.length) || !window.__qaBridgeReady) { return false; }
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    if (other > 0) { toast("Only photos and videos can be added here."); }
+    if (vids.length) { addVideos(vids); }
+    if (imgs.length) { addPhotos(imgs); }
+    return true;
+  }
+  function hasFiles(ev) {
+    var types = (ev.dataTransfer && ev.dataTransfer.types) || [];
+    return Array.prototype.indexOf.call(types, "Files") >= 0;
+  }
+  document.addEventListener("dragover", function (ev) {
+    if (!window.__qaBridgeReady || !hasFiles(ev)) { return; }
+    var t = ev.target;
+    if (t && t.closest && t.closest('[data-testid="stFileUploader"]')) { return; }
+    ev.preventDefault();  // allow the drop (otherwise the browser opens the file in a new view)
+  }, true);
+  document.addEventListener("drop", function (ev) {
+    var t = ev.target;
+    if (t && t.closest && t.closest('[data-testid="stFileUploader"]')) { return; }
+    var dt = ev.dataTransfer;
+    if (!dt || !dt.files || !dt.files.length) { return; }
+    if (takeDropped(Array.prototype.slice.call(dt.files), ev)) {
+      try { (t || document).dispatchEvent(new Event("dragleave", { bubbles: true })); } catch (e) {}
+    }
+  }, true);
+  document.addEventListener("paste", function (ev) {
+    var cd = ev.clipboardData;
+    if (!cd || !cd.files || !cd.files.length) { return; }
+    takeDropped(Array.prototype.slice.call(cd.files), ev);
+  }, true);
+
   // Maths: remove any stray extra-tall thin line that a broken formula can draw
   var sweepTimer = null;
   function sweepMath() {
@@ -3496,6 +3534,15 @@ UNCLEAR_WORDS = re.compile(
 )
 
 
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".webm", ".3gp", ".3gpp", ".mkv", ".avi")
+
+
+def is_video_upload(file):
+    name = (getattr(file, "name", "") or "").lower()
+    mime = (getattr(file, "type", "") or "").lower()
+    return mime.startswith("video/") or name.endswith(VIDEO_EXTENSIONS)
+
+
 def upload_bytes(file):
     """The bytes of an uploaded file. Photos sent as '.b64.txt' are decoded back first."""
     data = file.getvalue()
@@ -4405,8 +4452,11 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
         except Exception as error:
             st.error("Voice error: " + str(error))
 
-    failed = []
+    failed, video_skipped = [], []
     for file in files[:MAX_IMAGES]:
+        if is_video_upload(file):
+            video_skipped.append(getattr(file, "name", "video"))
+            continue
         prepared = prepare_image(upload_bytes(file))
         if prepared:
             images.append(prepared)
@@ -4430,6 +4480,12 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
         st.session_state.picker_n = st.session_state.get("picker_n", 0) + 1
     if len(files) > MAX_IMAGES:
         st.info("ایک وقت میں صرف پہلی %d تصاویر استعمال ہوتی ہیں۔" % MAX_IMAGES)
+    if video_skipped:
+        st.warning(
+            "ویڈیو (" + "، ".join(video_skipped)[:120] + ") اس طرح نہیں پڑھی جا سکتی۔ "
+            "ٹیکسٹ باکس کے بائیں طرف + بٹن دبا کر ویڈیو چنیں (یا ویڈیو کو "
+            "ٹیکسٹ باکس پر ڈراپ کریں)، پھر اپنا سوال لکھ کر بھیجیں۔"
+        )
     if failed:
         st.warning(
             "یہ فائلیں تصویر کے طور پر نہیں کھل سکیں: " + "، ".join(failed)
