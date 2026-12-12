@@ -197,30 +197,32 @@ footer { visibility: hidden; }
 .element-container:has(.qa-new) {
     display: none;
 }
-/* A new answer from the AI appears part by part (paragraph, list item, table, formula...) */
+/* A new answer from the AI appears part by part: quick, clearly visible */
 @keyframes qaReveal {
-    from { opacity: 0; transform: translateY(10px); }
-    to { opacity: 1; transform: translateY(0); }
+    0% { opacity: 0; transform: translateY(26px) scale(0.97); filter: blur(5px); }
+    60% { opacity: 1; filter: blur(0); }
+    100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
 }
 @keyframes qaBubbleIn {
-    from { opacity: 0; transform: translateY(14px) scale(0.985); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
+    0% { opacity: 0; transform: translateY(30px) scale(0.96); box-shadow: 0 0 0 rgba(167, 139, 250, 0); }
+    55% { box-shadow: 0 0 28px rgba(167, 139, 250, 0.75); }
+    100% { opacity: 1; transform: translateY(0) scale(1); box-shadow: 0 0 0 rgba(167, 139, 250, 0); }
 }
 [data-testid="stChatMessage"]:has(.qa-new) {
-    animation: qaBubbleIn 0.45s ease-out both;
+    animation: qaBubbleIn 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+    border-radius: 18px;
 }
 [data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > * {
-    animation: qaReveal 0.6s ease-out both;
+    animation: qaReveal 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.1) both;
 }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(1) { animation-delay: 0.05s; }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(2) { animation-delay: 0.18s; }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(3) { animation-delay: 0.31s; }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(4) { animation-delay: 0.44s; }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(5) { animation-delay: 0.57s; }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(6) { animation-delay: 0.70s; }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(7) { animation-delay: 0.83s; }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(8) { animation-delay: 0.96s; }
-[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(n+9) { animation-delay: 1.05s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(1) { animation-delay: 0s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(2) { animation-delay: 0.09s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(3) { animation-delay: 0.18s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(4) { animation-delay: 0.27s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(5) { animation-delay: 0.36s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(6) { animation-delay: 0.45s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(7) { animation-delay: 0.54s; }
+[data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > *:nth-child(n+8) { animation-delay: 0.6s; }
 @media (prefers-reduced-motion: reduce) {
     [data-testid="stChatMessage"]:has(.qa-new),
     [data-testid="stChatMessage"]:has(.qa-new) [data-testid="stMarkdownContainer"] > * {
@@ -1398,7 +1400,7 @@ if speak_on:
 PHOTO_FIX_JS = r"""(function () {
   if (window.__qaPhotoFix4 || window.__qaPhotoFix5) { return; }
   window.__qaPhotoFix5 = true;
-  var BIG = 1.2 * 1024 * 1024;  // only photos above 1.2 MB are shrunk (smaller upload = faster send)
+  var BIG = 4 * 1024 * 1024;  // photos are sent untouched up to 4 MB (full sharpness)
   var MAX = 2560, MAXN = 10;
   var TYPES = { jpg: 1, jpeg: 1, jpe: 1, jfif: 1, png: 1, webp: 1, gif: 1, bmp: 1,
     heic: 1, heif: 1, avif: 1, tif: 1, tiff: 1 };
@@ -1457,7 +1459,7 @@ PHOTO_FIX_JS = r"""(function () {
           x.fillStyle = "#fff";
           x.fillRect(0, 0, c.width, c.height);
           x.drawImage(im, 0, 0, c.width, c.height);
-          res(looksBlank(c) ? null : c.toDataURL("image/jpeg", 0.9));
+          res(looksBlank(c) ? null : c.toDataURL("image/jpeg", 0.95));
         } catch (e) { res(null); }
       };
       im.onerror = function () { res(null); };
@@ -3532,6 +3534,519 @@ def generate_image(prompt):
     return None, last_error
 
 
+# ---------- Image studio: words inside pictures (English and Urdu) and editing photos ----------
+# Picture makers that can really write text (Gemini image models, GPT Image, Ideogram) are tried
+# one after another. After every try a vision model READS the picture back and the text is
+# compared with what the user asked for. If Urdu still comes out wrong, the picture is made
+# without words and the app writes the Urdu itself with a proper Urdu font.
+_FIRST_MODEL = [m for m in (st.secrets.get("IMAGE_TEXT_MODEL"),) if m]
+TEXT_PICTURE_MODELS_UR = _FIRST_MODEL + [
+    "google/gemini-3-pro-image", "google/gemini-3.1-flash-image",
+    "openai/gpt-image-2", "ideogram-ai/ideogram-v4-balanced",
+]
+TEXT_PICTURE_MODELS_EN = _FIRST_MODEL + [
+    "google/gemini-3.1-flash-image", "ideogram-ai/ideogram-v4-balanced",
+    "openai/gpt-image-2", "google/gemini-3-pro-image",
+]
+EDIT_MODELS_TEXT = [m for m in (st.secrets.get("IMAGE_EDIT_MODEL"),) if m] + [
+    "google/gemini-3-pro-image", "google/gemini-3.1-flash-image",
+    "google/gemini-2.5-flash-image", "openai/gpt-image-2",
+]
+EDIT_MODELS_PLAIN = [m for m in (st.secrets.get("IMAGE_EDIT_MODEL"),) if m] + [
+    "google/gemini-3.1-flash-image", "google/gemini-2.5-flash-image",
+    "black-forest-labs/flux.1-kontext-pro", "openai/gpt-image-2",
+]
+STUDIO_ERROR = [""]
+ARABIC_LETTERS = re.compile(r"[\u0600-\u06FF\u0750-\u077F]")
+
+TEXT_CUES = re.compile(
+    r"(?i)(\btext\b|\bwrite\b|\bwritten\b|\blikh\w*|\bcaption\b|\btitle\b|\bslogan\b|"
+    r"\bquote\b|\bheading\b|\bwording\b|\bwords\b|\bname\b|لکھ|لکھا|لکھو|ٹیکسٹ|عبارت|"
+    r"نعرہ|کیپشن|عنوان|شعر|नाम|लिख|टेक्स्ट|\"[^\"]{2,}\"|“[^”]{2,}”|«[^»]{2,}»)"
+)
+EDIT_CUES = re.compile(
+    r"(?i)(\bedit\w*|\bchange\w*|\breplace\w*|\bremove\w*|\berase\w*|\bdelete\w*|\badd\b|"
+    r"\bfix\b|\bmodify\b|\bupdate\b|\bbackground\b|\bretouch\w*|\bbadl\w*|\bhata\w*|"
+    r"\bmita\w*|\bchange\b|بدل|تبدیل|ہٹا|مٹا|شامل|ایڈٹ|تبدیلی|ٹھیک\s*کر|لگا\s*د|"
+    r"बदल|हटा|एडिट)"
+)
+
+
+def has_arabic(text):
+    return bool(ARABIC_LETTERS.search(text or ""))
+
+
+def json_from(text):
+    """The first JSON object inside a model's reply (or None)."""
+    text = re.sub(r"(?s)<think>.*?</think>", "", text or "")
+    found = re.search(r"(?s)\{.*\}", text)
+    if not found:
+        return None
+    try:
+        return json.loads(found.group(0))
+    except Exception:
+        return None
+
+
+def studio_headers():
+    headers = {"User-Agent": "Mozilla/5.0 (QuantumAI)"}
+    if POLLI_KEY:
+        headers["Authorization"] = "Bearer " + POLLI_KEY
+    return headers
+
+
+def image_from_response(response):
+    """Image bytes from a Pollinations answer (raw image, base64 or a link)."""
+    import requests
+
+    kind = response.headers.get("Content-Type", "")
+    if kind.startswith("image/") and len(response.content) > 1000:
+        return response.content
+    try:
+        item = ((response.json() or {}).get("data") or [{}])[0]
+    except Exception:
+        return None
+    if item.get("b64_json"):
+        data = base64.b64decode(item["b64_json"])
+        return data if len(data) > 1000 else None
+    if item.get("url"):
+        fetched = requests.get(item["url"], headers=studio_headers(), timeout=60)
+        if fetched.ok and len(fetched.content) > 1000:
+            return fetched.content
+    return None
+
+
+def studio_error_text(response):
+    try:
+        body = response.json()
+        message = (body.get("error") or {}).get("message") if isinstance(body.get("error"), dict) else body.get("error")
+        return "HTTP %d %s" % (response.status_code, str(message or "")[:120])
+    except Exception:
+        return "HTTP %d" % response.status_code
+
+
+def generate_attempts(prompt, models, width=1024, height=1024):
+    """Yields (model, image_bytes) from each picture model that works, best first."""
+    import requests
+
+    for model in models[:5]:
+        for retry in range(2):
+            try:
+                url = (
+                    "https://gen.pollinations.ai/image/" + urllib.parse.quote(prompt[:1500])
+                    + "?model=" + urllib.parse.quote(model)
+                    + "&width=%d&height=%d&seed=%d" % (width, height, random.randint(1, 10**6))
+                )
+                response = requests.get(url, headers=studio_headers(), timeout=150)
+                if response.status_code == 200:
+                    data = image_from_response(response)
+                    if data:
+                        yield model, data
+                    break
+                STUDIO_ERROR[0] = model + ": " + studio_error_text(response)
+                if response.status_code == 429 and retry == 0:
+                    time.sleep(12)
+                    continue
+                break
+            except Exception as error:
+                STUDIO_ERROR[0] = model + ": " + str(error)[:100]
+                break
+
+
+def edit_attempts(source, instruction, models):
+    """Yields (model, image_bytes): the photo edited by each model that works, best first."""
+    import requests
+
+    for model in models[:5]:
+        for retry in range(2):
+            try:
+                response = requests.post(
+                    "https://gen.pollinations.ai/v1/images/edits",
+                    headers=studio_headers(),
+                    files={"image": (
+                        ("photo.png", source, "image/png") if source[:4] == b"\x89PNG"
+                        else ("photo.jpg", source, "image/jpeg")
+                    )},
+                    data={"prompt": instruction[:3800], "model": model, "response_format": "b64_json"},
+                    timeout=170,
+                )
+                if response.status_code == 200:
+                    data = image_from_response(response)
+                    if data:
+                        yield model, data
+                    break
+                STUDIO_ERROR[0] = model + ": " + studio_error_text(response)
+                if response.status_code == 429 and retry == 0:
+                    time.sleep(12)
+                    continue
+                break
+            except Exception as error:
+                STUDIO_ERROR[0] = model + ": " + str(error)[:100]
+                break
+
+
+READ_TEXT_PROMPT = (
+    "Transcribe ALL the text that is written inside this image, exactly as it appears "
+    "(keep the original language and script, for example Urdu letters stay Urdu). "
+    "Write only the text, one line per piece of text, no comments. "
+    "Write [none] if the image has no text."
+)
+URDU_FOLD = str.maketrans({
+    "ي": "ی", "ى": "ی", "ې": "ی", "ے": "ی", "ك": "ک", "ۃ": "ہ", "ه": "ہ", "ھ": "ہ",
+    "ۂ": "ہ", "أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا",
+})
+
+
+def norm_text(text):
+    text = re.sub(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]", "", text or "")
+    text = text.lower().translate(URDU_FOLD)
+    return re.sub(r"[\W_]+", "", text)
+
+
+def texts_match(found, wanted, threshold=0.84):
+    """True when every wanted text can be found (a little spelling slack) in what was read."""
+    seen = norm_text(found)
+    missing = []
+    for want in wanted:
+        goal = norm_text(want)
+        if not goal:
+            continue
+        if goal in seen:
+            continue
+        best = 0.0
+        step = max(1, len(goal) // 6)
+        for start in range(0, max(1, len(seen) - len(goal) + 1), step):
+            window = seen[start:start + len(goal) + 2]
+            best = max(best, difflib.SequenceMatcher(None, goal, window).ratio())
+        if best < threshold:
+            missing.append(want)
+    return not missing, missing
+
+
+def read_picture_text(image):
+    jpeg = prepare_image(image) or image  # the vision model wants a clean JPEG
+    text, _ = vision_call(jpeg, "", prompt=READ_TEXT_PROMPT, max_tokens=700)
+    return text or ""
+
+
+def extract_picture_texts(user_text):
+    """The exact words the user wants written INSIDE a picture: [{'text','urdu','where'}]."""
+    if not TEXT_CUES.search(user_text or ""):
+        return []
+    try:
+        reply = ask_small(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Find the exact words the user wants WRITTEN INSIDE the picture "
+                        "(a title, name, slogan, quote, greeting...). Reply with ONE JSON "
+                        'object only: {"texts":[{"text":"the words exactly as the user '
+                        'wrote them","where":"top or center or bottom"}]}. Copy the words '
+                        "letter for letter in the user's own language and script; never "
+                        "translate, correct or shorten them. If the user does not ask for "
+                        'words inside the picture reply {"texts":[]}.'
+                    ),
+                },
+                {"role": "user", "content": user_text[:700]},
+            ],
+            max_tokens=300,
+        )
+    except Exception:
+        return []
+    data = json_from(reply) or {}
+    items = []
+    for item in (data.get("texts") or [])[:4]:
+        text = str((item or {}).get("text") or "").strip()
+        if text and len(text) <= 160:
+            where = str(item.get("where") or "").lower()
+            items.append({
+                "text": text,
+                "urdu": has_arabic(text),
+                "where": where if where in ("top", "center", "bottom") else "center",
+            })
+    return items
+
+
+# ---- writing the words onto a finished picture (last resort for Urdu) ----
+FONT_FILES = {}
+FONT_URLS = {
+    "urdu": [
+        "https://github.com/googlefonts/noto-fonts/raw/main/unhinted/NotoNastaliqUrdu-Regular.ttf",
+        "https://raw.githubusercontent.com/google/fonts/main/ofl/notonastaliqurdu/NotoNastaliqUrdu%5Bwght%5D.ttf",
+    ],
+    "naskh": [
+        "https://raw.githubusercontent.com/google/fonts/main/ofl/notonaskharabic/NotoNaskhArabic%5Bwght%5D.ttf",
+    ],
+    "latin": [
+        "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
+    ],
+}
+
+
+def scan_system_fonts():
+    if FONT_FILES:
+        return
+    for folder in ("/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.fonts")):
+        for root, _dirs, names in os.walk(folder):
+            for name in names:
+                if name.lower().endswith((".ttf", ".otf")):
+                    FONT_FILES.setdefault(name, os.path.join(root, name))
+    FONT_FILES.setdefault("_scanned", "")
+
+
+def find_font(kind):
+    """Path of a font that can draw this kind of text, or None. kind: urdu, naskh or latin."""
+    scan_system_fonts()
+    wanted = {
+        "urdu": ["NotoNastaliqUrdu-Regular.ttf", "NotoNastaliqUrdu-Bold.ttf"],
+        "naskh": ["NotoNaskhArabic-Bold.ttf", "NotoNaskhArabic-Regular.ttf",
+                  "NotoSansArabic-Bold.ttf", "NotoSansArabic-Regular.ttf",
+                  "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"],
+        "latin": ["NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf",
+                  "DejaVuSans.ttf"],
+    }[kind]
+    for name in wanted:
+        if name in FONT_FILES:
+            return FONT_FILES[name]
+    cache = os.path.join(tempfile.gettempdir(), "qa_font_" + kind + ".ttf")
+    if os.path.exists(cache) and os.path.getsize(cache) > 50_000:
+        return cache
+    for url in FONT_URLS.get(kind, []):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(request, timeout=40) as reply:
+                data = reply.read()
+            if len(data) > 50_000:
+                with open(cache, "wb") as handle:
+                    handle.write(data)
+                return cache
+        except Exception:
+            continue
+    return None
+
+
+def overlay_texts(image, items):
+    """Writes each text onto the picture (clear, outlined, correctly joined Urdu). Returns PNG bytes."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont, features
+
+        picture = Image.open(io.BytesIO(image)).convert("RGB")
+        width, height = picture.size
+        draw = ImageDraw.Draw(picture)
+        raqm = bool(features.check("raqm"))
+        if not raqm and any(item.get("urdu") for item in items):
+            import arabic_reshaper  # noqa: F401  (needed to join Urdu letters without raqm)
+            from bidi.algorithm import get_display  # noqa: F401
+        zones = {"top": 0.17, "center": 0.5, "bottom": 0.83}
+        for item in items:
+            text = item["text"]
+            urdu = item.get("urdu")
+            if urdu:
+                path = find_font("urdu" if raqm else "naskh") or find_font("naskh")
+            else:
+                path = find_font("latin")
+            if not path:
+                return None
+            engine = ImageFont.Layout.RAQM if (raqm and urdu) else ImageFont.Layout.BASIC
+            extra = {"direction": "rtl", "language": "ur"} if (raqm and urdu) else {}
+
+            def shaped(line):
+                if urdu and not raqm:
+                    try:
+                        import arabic_reshaper
+                        from bidi.algorithm import get_display
+
+                        return get_display(arabic_reshaper.reshape(line))
+                    except Exception:
+                        return line
+                return line
+
+            size = int(height * 0.085)
+            lines = [text]
+            while True:
+                font = ImageFont.truetype(path, size, layout_engine=engine)
+                words, lines, current = text.split(), [], ""
+                for word in words:
+                    trial = (current + " " + word).strip()
+                    box = draw.textbbox((0, 0), shaped(trial), font=font, **extra)
+                    if box[2] - box[0] <= width * 0.88 or not current:
+                        current = trial
+                    else:
+                        lines.append(current)
+                        current = word
+                if current:
+                    lines.append(current)
+                widest = max(
+                    draw.textbbox((0, 0), shaped(l), font=font, **extra)[2]
+                    - draw.textbbox((0, 0), shaped(l), font=font, **extra)[0]
+                    for l in lines
+                )
+                if (widest <= width * 0.9 and len(lines) <= 3) or size <= height * 0.03:
+                    break
+                size = int(size * 0.9)
+            line_height = int(size * (1.9 if (urdu and raqm) else 1.35))
+            block = line_height * len(lines)
+            top = int(height * zones.get(item.get("where"), 0.5) - block / 2)
+            top = max(int(height * 0.02), min(top, height - block - int(height * 0.02)))
+            # dark or light text depending on the picture behind it
+            region = picture.crop((0, max(0, top), width, min(height, top + block))).convert("L")
+            pixels = list(region.getdata())
+            light_back = (sum(pixels) / max(1, len(pixels))) > 150
+            fill = (20, 20, 20) if light_back else (255, 255, 255)
+            edge = (255, 255, 255) if light_back else (0, 0, 0)
+            for index, line in enumerate(lines):
+                content = shaped(line)
+                box = draw.textbbox((0, 0), content, font=font, **extra)
+                x = (width - (box[2] - box[0])) / 2 - box[0]
+                y = top + index * line_height - box[1] * 0.2
+                draw.text(
+                    (x, y), content, font=font, fill=fill,
+                    stroke_width=max(2, size // 14), stroke_fill=edge, **extra,
+                )
+        out = io.BytesIO()
+        picture.save(out, "PNG")
+        return out.getvalue()
+    except Exception as error:
+        STUDIO_ERROR[0] = "text overlay: " + str(error)[:100]
+        return None
+
+
+def make_text_picture(plan, items):
+    """A picture that contains the given words. Returns (image, note, error)."""
+    urdu = any(item["urdu"] for item in items)
+    wanted = [item["text"] for item in items]
+    script = (
+        " The words are in URDU: write them in clear, correctly joined right-to-left Urdu "
+        "script (Nastaliq or Naskh), every letter exactly as given, no broken or mirrored letters."
+        if urdu else ""
+    )
+    quoted = "; ".join('"%s" (%s)' % (i["text"], i["where"]) for i in items)
+    prompt = (
+        plan.strip() + ". The picture must contain this exact written text, spelled "
+        "letter for letter, large, sharp and easy to read, with no extra words: "
+        + quoted + "." + script
+    )
+    models = TEXT_PICTURE_MODELS_UR if urdu else TEXT_PICTURE_MODELS_EN
+    best, tries = None, 0
+    for _model, data in generate_attempts(prompt, models):
+        tries += 1
+        good, _missing = texts_match(read_picture_text(data), wanted)
+        if good:
+            return data, "", ""
+        best = best or data
+        if tries >= 3:
+            break
+    base, error = generate_image(
+        plan + ", clean composition with calm empty space at the top, center and bottom"
+    )
+    if base:
+        written = overlay_texts(base, items)
+        if written:
+            return written, "✍️ الفاظ ایپ نے خود صاف لکھے ہیں", ""
+    if best:
+        return best, "⚠️ لکھائی کی درستگی پوری یقینی نہیں، ایک بار دیکھ لیں", ""
+    return None, "", STUDIO_ERROR[0] or error or "no result"
+
+
+# ---- editing a photo ----
+def make_edit_plan(user_text):
+    """Does the user want the picture itself changed? {'edit': bool, 'instruction', 'texts'}"""
+    try:
+        reply = ask_small(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "The user sent a photo (or means the last picture). Decide if they "
+                        "want the IMAGE ITSELF CHANGED: new or different text inside it, a "
+                        "new background, removing or adding an object, changing colours, "
+                        "repairing something. If they only want it read, explained, "
+                        "described, solved, translated or asked a question about, it is NOT "
+                        "an edit. Reply with ONE JSON object only: "
+                        '{"edit":true or false,"instruction":"precise English instruction: '
+                        'what to change and where","texts":[{"old":"the text to replace, '
+                        'or empty","new":"the exact new text copied letter for letter in '
+                        'the user\'s own script"}]}. Use an empty "texts" list when no text '
+                        "is involved. Never translate or correct the user's words."
+                    ),
+                },
+                {"role": "user", "content": user_text[:900]},
+            ],
+            max_tokens=450,
+        )
+    except Exception:
+        return {}
+    data = json_from(reply) or {}
+    if not data.get("edit"):
+        return {}
+    texts = []
+    for item in (data.get("texts") or [])[:4]:
+        new = str((item or {}).get("new") or "").strip()
+        if new:
+            texts.append({"old": str(item.get("old") or "").strip(), "new": new})
+    return {
+        "edit": True,
+        "instruction": str(data.get("instruction") or user_text)[:700],
+        "texts": texts,
+    }
+
+
+def build_edit_prompt(plan):
+    parts = [
+        "Edit the provided image. " + plan["instruction"].strip(),
+        "Change ONLY what was asked and keep everything else identical: the same people, "
+        "objects, layout, colours, lighting, sharpness, image size and proportions. The edit "
+        "must look completely natural and invisible, as if the picture had always been like "
+        "this: match the original font style, size, colour, perspective, curvature, shadows, "
+        "texture and grain of the surrounding area. When text is replaced, first remove the "
+        "old text cleanly and rebuild the background behind it, then write the new text in "
+        "the same style.",
+    ]
+    for item in plan.get("texts", []):
+        old = ('Replace the text "%s" with' % item["old"]) if item.get("old") else "Add the text"
+        line = '%s exactly this text, copied character by character: "%s".' % (old, item["new"])
+        if has_arabic(item["new"]):
+            line += (
+                " It is URDU: write it as clear, correctly joined right-to-left Urdu script "
+                "(Nastaliq or Naskh), no broken, separated or mirrored letters."
+            )
+        parts.append(line)
+    return " ".join(parts)
+
+
+def edit_picture(source, plan):
+    """Edits a photo. Returns (image, note, error)."""
+    new_texts = [item["new"] for item in plan.get("texts", [])]
+    models = EDIT_MODELS_TEXT if new_texts else EDIT_MODELS_PLAIN
+    instruction = build_edit_prompt(plan)
+    best, tries = None, 0
+    for _model, data in edit_attempts(source, instruction, models):
+        tries += 1
+        if not new_texts:
+            return data, "", ""
+        good, _missing = texts_match(read_picture_text(data), new_texts)
+        if good:
+            return data, "", ""
+        best = best or data
+        if tries >= 3:
+            break
+    if best:
+        return best, "⚠️ نئی لکھائی کی درستگی پوری یقینی نہیں، ایک بار غور سے دیکھ لیں", ""
+    return None, "", STUDIO_ERROR[0] or "no result"
+
+
+def recent_picture_source(messages):
+    """The latest picture in this chat (uploaded or made), if it is recent."""
+    for message in reversed(messages[-7:-1]):
+        if message.get("role") == "assistant" and message.get("image"):
+            return message["image"]
+        if message.get("role") == "user" and message.get("images"):
+            return message["images"][0]
+    return None
+
+
+
 # ---------- Photos: the user sends a picture, a vision model reads it ----------
 MAX_SIDE = 2560  # sharper photos for the vision model
 DEFAULT_IMAGE_QUESTION = (
@@ -3681,6 +4196,11 @@ def prepare_image(data):
                 photo = photo.convert("I").point(lambda v: v * (1 / 256)).convert("L")
             photo = photo.convert("RGB")
             photo.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS, reducing_gap=None)
+            if 120 < max(photo.size) < 1500:  # small photos are enlarged: models read big pixels better
+                grow = 1800 / max(photo.size)
+                photo = photo.resize(
+                    (int(photo.size[0] * grow), int(photo.size[1] * grow)), Image.LANCZOS
+                )
             try:  # a little sharpening makes small handwriting easier to read
                 from PIL import ImageFilter
 
@@ -3723,7 +4243,7 @@ VIDEO_FRAME_PROMPT = (
 )
 
 
-def vision_call(image, question, kind="photo"):
+def vision_call(image, question, kind="photo", prompt=None, max_tokens=None):
     """One request with one photo. Returns (text, error)."""
     if kind == "video":
         prompt_text = (
@@ -3731,7 +4251,7 @@ def vision_call(image, question, kind="photo"):
             + (question or "")[:400] + "\n\n" + VIDEO_FRAME_PROMPT
         )
     else:
-        prompt_text = None
+        prompt_text = prompt
     content = [
         {
             "type": "text",
@@ -3759,7 +4279,7 @@ def vision_call(image, question, kind="photo"):
         },
     ]
     messages = [{"role": "user", "content": content}]
-    token_limit = 500 if kind == "video" else 2200  # short frame notes come back faster
+    token_limit = max_tokens or (500 if kind == "video" else 2200)  # short frame notes come back faster
     fast_extra = (
         {"reasoning_format": "hidden", "reasoning_effort": "none"}
         if kind == "video" else {"reasoning_format": "hidden"}
@@ -3815,6 +4335,84 @@ def read_photo(data, question):
     return (best, "") if best else ("", error)
 
 
+TILE_PROMPT = (
+    "This is a ZOOMED-IN PART (%s) of a larger photo. Transcribe ALL text, numbers, "
+    "equations and labels visible in this part exactly as written, line by line, in the "
+    "original language and script. Also mention any small object or diagram detail. "
+    "Write [unclear] only for what truly cannot be read. No commentary."
+)
+
+
+def make_tiles(data):
+    """Large photos are cut into overlapping zoomed parts so small writing is read sharply."""
+    try:
+        from PIL import Image
+
+        photo = Image.open(io.BytesIO(data)).convert("RGB")
+        width, height = photo.size
+        if max(width, height) < 1400:
+            return []
+        cols = 2
+        rows = 3 if height / width > 1.6 else (2 if height >= 700 else 1)
+        if width / height > 2.2:
+            cols, rows = 3, 1
+        names_r = {1: [""], 2: ["top", "bottom"], 3: ["top", "middle", "bottom"]}[rows]
+        names_c = {1: [""], 2: ["left", "right"], 3: ["left", "middle", "right"]}[cols]
+        tiles = []
+        pad_w, pad_h = int(width * 0.08), int(height * 0.08)
+        for r in range(rows):
+            for c in range(cols):
+                left = max(0, int(width * c / cols) - pad_w)
+                right = min(width, int(width * (c + 1) / cols) + pad_w)
+                top = max(0, int(height * r / rows) - pad_h)
+                bottom = min(height, int(height * (r + 1) / rows) + pad_h)
+                part = photo.crop((left, top, right, bottom))
+                grow = 1700 / max(part.size)
+                if grow > 1.05 or grow < 0.95:
+                    part = part.resize(
+                        (int(part.size[0] * grow), int(part.size[1] * grow)), Image.LANCZOS
+                    )
+                label = " ".join(x for x in (names_r[r], names_c[c]) if x) or "whole"
+                tiles.append((label, encode_sharp_jpeg(part)))
+        return tiles
+    except Exception:
+        return []
+
+
+def read_photo_zoomed(data, question):
+    """The normal reading plus a zoomed reading of its parts (both at the same time)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    tiles = make_tiles(data)
+    if not tiles:
+        return read_photo(data, question)
+
+    def one_tile(item):
+        label, tile = item
+        text, _err = vision_call(tile, question, prompt=TILE_PROMPT % label, max_tokens=900)
+        return label, text
+
+    with ThreadPoolExecutor(max_workers=len(tiles) + 1) as pool:
+        main_job = pool.submit(read_photo, data, question)
+        tile_jobs = [pool.submit(one_tile, item) for item in tiles]
+        text, error = main_job.result()
+        found = []
+        for job in tile_jobs:
+            try:
+                label, part = job.result()
+            except Exception:
+                continue
+            if part and part.strip().lower().strip("[]. ") not in ("none", "unclear"):
+                found.append("[" + label + "] " + part.strip())
+    if text and found:
+        text += (
+            "\n\nZOOMED-IN READING (the same photo cut into parts and read at higher "
+            "zoom; where it differs from the text above, trust this sharper reading):\n"
+            + "\n".join(found)
+        )
+    return text, error
+
+
 def describe_images(images, question, on_progress=None, labels=None, kind="photo", limit=None):
     """Reads each photo separately (keeps every request under the token limit).
 
@@ -3829,7 +4427,7 @@ def describe_images(images, question, on_progress=None, labels=None, kind="photo
         if kind == "video":
             return vision_call(data, question, "video")
         if retry_rotated:
-            return read_photo(data, question)
+            return read_photo_zoomed(data, question)
         return vision_call(data, question)
 
     results = {}
@@ -3895,6 +4493,8 @@ def image_block(limit=3500, fresh_reference=False):
     if info:
         sections = re.split(r"\n\n(?=PHOTO \d+:\n)", info)
         total = limit
+        if len(sections) == 1 and "ZOOMED-IN READING" in info:
+            total = min(9000, limit * 2)  # the zoomed reading is extra detail: keep it all
         if len(sections) > 1:  # several photos: give each one a fair share of the text
             total = min(9000, limit * 2)
             share = max(500, total // len(sections))
@@ -4622,8 +5222,13 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                 kind, plan = make_image_plan(st.session_state.messages)
                 img, svg, img_err, expl = None, None, "", ""
                 photos, photo_sources = [], []
+                picture_note = ""
                 if kind == "PICTURE":
-                    img, img_err = generate_image(plan)
+                    wanted_words = extract_picture_texts(user_text)
+                    if wanted_words:
+                        img, picture_note, img_err = make_text_picture(plan, wanted_words)
+                    else:
+                        img, img_err = generate_image(plan)
                 elif kind == "PHOTO":
                     photos, photo_sources, img_err = find_photos(plan)
                 elif kind == "DIAGRAM":
@@ -4636,7 +5241,7 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                 st.stop()
             elif img:
                 st.image(img)
-                st.caption("🎨 " + plan)
+                st.caption("🎨 " + plan + (("\n\n" + picture_note) if picture_note else ""))
                 image_download_button(img, slot)
                 st.session_state.messages.append(
                     {
@@ -4683,6 +5288,35 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
                 st.session_state.messages.pop()
                 st.stop()
             # kind == "": not an image request after all, continue normally
+
+    edit_source = None
+    if not clip and EDIT_CUES.search(user_text) and not find_youtube_id(user_text):
+        edit_source = images[0] if images else recent_picture_source(st.session_state.messages)
+    if edit_source:
+        edit_plan = {}
+        with st.spinner("🖌️ ..."):
+            edit_plan = make_edit_plan(user_text)
+        if edit_plan.get("edit"):
+            with st.chat_message("assistant", avatar=BOT_AVATAR):
+                with st.spinner("🖌️ تصویر ایڈٹ ہو رہی ہے..."):
+                    edited, edit_note, edit_err = edit_picture(edit_source, edit_plan)
+                slot = len(st.session_state.messages)
+                if edited:
+                    st.image(edited)
+                    st.caption("🖌️ " + edit_plan["instruction"] + (("\n\n" + edit_note) if edit_note else ""))
+                    image_download_button(edited, slot)
+                    st.session_state.messages.append(
+                        {
+                            "role": "assistant",
+                            "content": "🖌️ [Image edited] " + edit_plan["instruction"],
+                            "image": edited,
+                        }
+                    )
+                    persist_chat()
+                else:
+                    st.error("⚠️ تصویر ایڈٹ نہیں ہو سکی: " + str(edit_err))
+                    st.session_state.messages.pop()
+            st.stop()
 
     recent = st.session_state.messages[-MAX_HISTORY:]
 
