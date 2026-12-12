@@ -1825,15 +1825,31 @@ PHOTO_FIX_JS = r"""(function () {
   }
   // When the message is really sent, the box empties. Then the tray just disappears: the files
   // are already with the page and are being used, so nothing is removed (removing would stop the answer).
+  var sendWatch = null;
   function hideTrayWhenSent(hadText) {
     if (!trayItems.length || !hadText) { return; }
-    setTimeout(function () {
-      if (chatText() === "" && trayItems.length) {
-        trayItems = [];
+    if (sendWatch) { clearInterval(sendWatch); }
+    var started = Date.now();
+    // the phone/laptop can be busy for a few seconds packing the files, so keep checking
+    sendWatch = setInterval(function () {
+      if (!trayItems.length || Date.now() - started > 40000) {
+        clearInterval(sendWatch);
+        sendWatch = null;
+        return;
+      }
+      if (chatText() === "") {
+        clearInterval(sendWatch);
+        sendWatch = null;
+        trayItems = trayItems.filter(function (it) { return it.state === "busy"; });
         trayRender();
       }
-    }, 350);
+    }, 200);
   }
+  // the page itself says "this message is being answered now": the box is no longer needed
+  window.__qaTrayDone = function () {
+    trayItems = trayItems.filter(function (it) { return it.state === "busy"; });
+    trayRender();
+  };
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) { return; }
     var t = e.target;
@@ -4489,6 +4505,16 @@ if prompt or camera_send or send_picked or send_clip or retry_text:
             st.warning("ویڈیو کے فریم نہیں پڑھے جا سکے۔ کوئی اور ویڈیو آزمائیں۔")
     if pending_photos or clip_raw:
         st.session_state.picker_n = st.session_state.get("picker_n", 0) + 1
+        if photo_picker is not None:  # hide the "attached" box right away (files are already taken)
+            try:
+                with bridge_box:
+                    components.html(
+                        "<script>try{var W=window.parent;"
+                        "if(W.__qaTrayDone){W.__qaTrayDone();}}catch(e){}</script>",
+                        height=0,
+                    )
+            except Exception:
+                pass
     if len(files) > MAX_IMAGES:
         st.info("ایک وقت میں صرف پہلی %d تصاویر استعمال ہوتی ہیں۔" % MAX_IMAGES)
     if video_skipped:
