@@ -35,7 +35,7 @@ LOGO_FILE = "logo.png"
 MAX_HISTORY = 12
 MAX_IMAGES = 10  # photos per message
 MAX_VIDEOS = 3  # videos per message
-MAX_VIDEO_FRAMES = 12  # frames read per message (shared by all attached videos)
+MAX_VIDEO_FRAMES = 10  # frames read per message (shared by all attached videos)
 
 ALLOWED_LANGS = ["english", "urdu", "hindi"]
 LANG_CODES = {"English": "en", "اردو": "ur"}
@@ -1484,9 +1484,9 @@ PHOTO_FIX_JS = r"""(function () {
       if (!ok || failed || !isFinite(dur) || dur <= 0 || !v.videoWidth) {
         return { error: "This browser cannot open this video format." };
       }
-      var n = dur <= 6 ? 4 : dur <= 15 ? 5 : dur <= 40 ? 6 : dur <= 90 ? 8 : 10;
+      var n = dur <= 6 ? 4 : dur <= 15 ? 4 : dur <= 40 ? 5 : dur <= 90 ? 6 : 8;
       if (maxN && n > maxN) { n = maxN; }
-      var scale = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight));
+      var scale = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
       var w = Math.max(1, Math.round(v.videoWidth * scale));
       var h = Math.max(1, Math.round(v.videoHeight * scale));
       var frames = [], i = 0, blanks = 0;
@@ -1521,7 +1521,7 @@ PHOTO_FIX_JS = r"""(function () {
               if (looksBlank(c)) { blanks++; } else {
                 var sc = sharp(c);
                 if (!best || sc > best.sc) {
-                  best = { sc: sc, t: Math.round(tt * 10) / 10, data: c.toDataURL("image/jpeg", 0.88) };
+                  best = { sc: sc, t: Math.round(tt * 10) / 10, data: c.toDataURL("image/jpeg", 0.85) };
                 }
               }
             } catch (e) { blanks++; }
@@ -1819,14 +1819,43 @@ PHOTO_FIX_JS = r"""(function () {
     e.preventDefault();
     toast("⏳ Files are still getting ready. Please wait a moment, then send.");
   }
+  function chatText() {
+    var ta = document.querySelector('[data-testid="stChatInput"] textarea');
+    return ta ? (ta.value || "").trim() : "";
+  }
+  // When the message is really sent, the box empties. Then the tray just disappears: the files
+  // are already with the page and are being used, so nothing is removed (removing would stop the answer).
+  function hideTrayWhenSent(hadText) {
+    if (!trayItems.length || !hadText) { return; }
+    setTimeout(function () {
+      if (chatText() === "" && trayItems.length) {
+        trayItems = [];
+        trayRender();
+      }
+    }, 350);
+  }
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) { return; }
     var t = e.target;
-    if (t && t.closest && t.closest('[data-testid="stChatInput"]')) { blockIfBusy(e); }
+    if (t && t.closest && t.closest('[data-testid="stChatInput"]')) {
+      var had = chatText() !== "";
+      blockIfBusy(e);
+      if (!e.defaultPrevented) { hideTrayWhenSent(had); }
+    }
   }, true);
   document.addEventListener("click", function (e) {
     var t = e.target;
-    if (t && t.closest && t.closest('[data-testid="stChatInputSubmitButton"]')) { blockIfBusy(e); }
+    if (!t || !t.closest) { return; }
+    if (t.closest('[data-testid="stChatInputSubmitButton"]')) {
+      var had = chatText() !== "";
+      blockIfBusy(e);
+      if (!e.defaultPrevented) { hideTrayWhenSent(had); }
+      return;
+    }
+    var btn = t.closest("button");
+    if (btn && /Analyze the video now/.test(btn.textContent || "") && trayItems.length) {
+      setTimeout(function () { trayItems = []; trayRender(); }, 200);
+    }
   }, true);
 
   function addPhotos(imgs) {
@@ -1867,7 +1896,7 @@ PHOTO_FIX_JS = r"""(function () {
     if (files.length > room) { toast("Only " + MAXV + " videos at a time. The first " + room + " were added."); }
     var take = files.slice(0, room);
     var total = have + take.length;
-    var opts = { maxN: Math.max(3, Math.ceil(12 / total)), audioSecs: Math.max(90, Math.floor(480 / total)) };
+    var opts = { maxN: Math.max(3, Math.ceil(10 / total)), audioSecs: Math.max(90, Math.floor(480 / total)) };
     var made = take.map(function (f) { return trayAdd("video", f.name || "video"); });
     var chain = Promise.resolve();  // videos are read one after another
     take.forEach(function (f, i) {
@@ -3622,7 +3651,11 @@ def vision_call(image, question, kind="photo"):
         },
     ]
     messages = [{"role": "user", "content": content}]
-    token_limit = 700 if kind == "video" else 2200  # short frame notes come back faster
+    token_limit = 500 if kind == "video" else 2200  # short frame notes come back faster
+    fast_extra = (
+        {"reasoning_format": "hidden", "reasoning_effort": "none"}
+        if kind == "video" else {"reasoning_format": "hidden"}
+    )
     last_error = "no vision model available"
     for model in VISION_MODELS:
         for attempt in range(2):
@@ -3630,7 +3663,8 @@ def vision_call(image, question, kind="photo"):
                 try:
                     result = client.chat.completions.create(
                         model=model, messages=messages, max_tokens=token_limit,
-                        temperature=0.1, extra_body={"reasoning_format": "hidden"},
+                        temperature=0.1,
+                        extra_body=fast_extra if "qwen" in model.lower() else {"reasoning_format": "hidden"},
                     )
                 except Exception as error:
                     if "reasoning" not in str(error).lower():
@@ -3692,7 +3726,7 @@ def describe_images(images, question, on_progress=None, labels=None, kind="photo
 
     results = {}
     if items:
-        with ThreadPoolExecutor(max_workers=min(4 if kind == "video" else 3, len(items))) as pool:
+        with ThreadPoolExecutor(max_workers=min(6 if kind == "video" else 3, len(items))) as pool:
             futures = {pool.submit(work, data): number for number, data in items}
             done = 0
             for future in as_completed(futures):
