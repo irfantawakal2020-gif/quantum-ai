@@ -4,3 +4,6 @@ pypdf
 tavily-python
 youtube-transcript-api
 pillow-heif
+requests
+arabic-reshaper
+python-bidi
