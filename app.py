@@ -3549,14 +3549,46 @@ TEXT_PICTURE_MODELS_EN = _FIRST_MODEL + [
     "openai/gpt-image-2", "google/gemini-3-pro-image",
 ]
 EDIT_MODELS_TEXT = [m for m in (st.secrets.get("IMAGE_EDIT_MODEL"),) if m] + [
-    "google/gemini-3-pro-image", "google/gemini-3.1-flash-image",
-    "google/gemini-2.5-flash-image", "openai/gpt-image-2",
+    "google/gemini-3.1-flash-image", "google/gemini-2.5-flash-image",
+    "google/gemini-3-pro-image", "black-forest-labs/flux.2-klein-4b",
+    "black-forest-labs/flux.1-kontext-pro", "openai/gpt-image-2",
 ]
 EDIT_MODELS_PLAIN = [m for m in (st.secrets.get("IMAGE_EDIT_MODEL"),) if m] + [
     "google/gemini-3.1-flash-image", "google/gemini-2.5-flash-image",
-    "black-forest-labs/flux.1-kontext-pro", "openai/gpt-image-2",
+    "black-forest-labs/flux.2-klein-4b", "black-forest-labs/flux.1-kontext-pro",
+    "openai/gpt-image-2",
 ]
 STUDIO_ERROR = [""]
+STUDIO_ERRORS = []
+
+
+@st.cache_resource
+def studio_memory():
+    """Lives between page reloads: models that answered 'payment required' are skipped for a while."""
+    return {"closed": {}}
+
+
+def model_is_closed(model):
+    return studio_memory()["closed"].get(model, 0) > time.time()
+
+
+def note_studio_error(model, response_or_text, code=None):
+    message = model + ": " + str(response_or_text)[:140]
+    STUDIO_ERROR[0] = message
+    STUDIO_ERRORS.append(message)
+    if code in (401, 402, 403):
+        studio_memory()["closed"][model] = time.time() + 900  # no point asking again for 15 minutes
+
+
+def studio_failure_text():
+    """A short explanation of why no picture model worked."""
+    joined = " ".join(STUDIO_ERRORS)
+    if "402" in joined or "balance" in joined.lower():
+        return (
+            "Pollinations کا ادائیگی والا بیلنس خالی ہے، اس لیے یہ ماڈل نہیں چلے۔ "
+            "enter.pollinations.ai/top-up سے تھوڑا بیلنس ڈال دیں (ایک ایڈٹ پر چند سینٹ لگتے ہیں)۔"
+        )
+    return (STUDIO_ERRORS[-1] if STUDIO_ERRORS else "") or "no result"
 ARABIC_LETTERS = re.compile(r"[\u0600-\u06FF\u0750-\u077F]")
 
 TEXT_CUES = re.compile(
@@ -3616,7 +3648,7 @@ def image_from_response(response):
     return None
 
 
-def studio_error_text(response):
+def studio_error_text(response):  # noqa: D401
     try:
         body = response.json()
         message = (body.get("error") or {}).get("message") if isinstance(body.get("error"), dict) else body.get("error")
@@ -3630,6 +3662,8 @@ def generate_attempts(prompt, models, width=1024, height=1024):
     import requests
 
     for model in models[:5]:
+        if model_is_closed(model):
+            continue
         for retry in range(2):
             try:
                 url = (
@@ -3643,13 +3677,13 @@ def generate_attempts(prompt, models, width=1024, height=1024):
                     if data:
                         yield model, data
                     break
-                STUDIO_ERROR[0] = model + ": " + studio_error_text(response)
+                note_studio_error(model, studio_error_text(response), response.status_code)
                 if response.status_code == 429 and retry == 0:
                     time.sleep(12)
                     continue
                 break
             except Exception as error:
-                STUDIO_ERROR[0] = model + ": " + str(error)[:100]
+                note_studio_error(model, str(error)[:100])
                 break
 
 
@@ -3658,6 +3692,8 @@ def edit_attempts(source, instruction, models):
     import requests
 
     for model in models[:5]:
+        if model_is_closed(model):
+            continue
         for retry in range(2):
             try:
                 response = requests.post(
@@ -3675,13 +3711,13 @@ def edit_attempts(source, instruction, models):
                     if data:
                         yield model, data
                     break
-                STUDIO_ERROR[0] = model + ": " + studio_error_text(response)
+                note_studio_error(model, studio_error_text(response), response.status_code)
                 if response.status_code == 429 and retry == 0:
                     time.sleep(12)
                     continue
                 break
             except Exception as error:
-                STUDIO_ERROR[0] = model + ": " + str(error)[:100]
+                note_studio_error(model, str(error)[:100])
                 break
 
 
@@ -3826,6 +3862,24 @@ def find_font(kind):
     return None
 
 
+def text_tools(urdu):
+    """(font_path, layout_engine, draw_kwargs, shaper) for English or Urdu text, or None."""
+    from PIL import ImageFont, features
+
+    raqm = bool(features.check("raqm"))
+    if urdu:
+        path = find_font("urdu" if raqm else "naskh") or find_font("naskh")
+        if raqm:
+            return path, ImageFont.Layout.RAQM, {"direction": "rtl", "language": "ur"}, (lambda t: t)
+        try:
+            import arabic_reshaper
+            from bidi.algorithm import get_display
+        except Exception:
+            return None
+        return path, ImageFont.Layout.BASIC, {}, (lambda t: get_display(arabic_reshaper.reshape(t)))
+    return find_font("latin"), ImageFont.Layout.BASIC, {}, (lambda t: t)
+
+
 def overlay_texts(image, items):
     """Writes each text onto the picture (clear, outlined, correctly joined Urdu). Returns PNG bytes."""
     try:
@@ -3895,6 +3949,13 @@ def overlay_texts(image, items):
             light_back = (sum(pixels) / max(1, len(pixels))) > 150
             fill = (20, 20, 20) if light_back else (255, 255, 255)
             edge = (255, 255, 255) if light_back else (0, 0, 0)
+            band = Image.new("RGBA", (width, int(block * 1.25)), (0, 0, 0, 0))
+            ImageDraw.Draw(band).rectangle(
+                [0, 0, width, int(block * 1.25)],
+                fill=((255, 255, 255, 70) if light_back else (0, 0, 0, 90)),
+            )
+            picture.paste(band, (0, max(0, top - int(block * 0.12))), band)
+            draw = ImageDraw.Draw(picture)
             for index, line in enumerate(lines):
                 content = shaped(line)
                 box = draw.textbbox((0, 0), content, font=font, **extra)
@@ -3912,8 +3973,38 @@ def overlay_texts(image, items):
         return None
 
 
+def scene_only(plan):
+    """The picture description with every mention of words, text or fonts removed."""
+    cleaned = re.sub(r"[\"“”«»][^\"“”«»]*[\"“”«»]", " ", plan or "")
+    try:
+        reply = ask_small(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Rewrite this picture description for an image generator so that it "
+                        "contains NO text, words, letters, numbers, quotes, captions, "
+                        "typography or fonts. Keep only the scene, subject, style, mood, "
+                        "colours and lighting. Reply with the description only, in English, "
+                        "maximum 45 words."
+                    ),
+                },
+                {"role": "user", "content": cleaned[:500]},
+            ],
+            max_tokens=160,
+        )
+        reply = re.sub(r"(?s)<think>.*?</think>", "", reply or "").strip().strip('"')
+        if len(reply) > 10:
+            cleaned = reply
+    except Exception:
+        pass
+    cleaned = re.sub(r"(?i)[^.;,]*\b(text|font|typography|caption|lettering|overlay)\b[^.;,]*[.;,]?", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(" ,;.") or "a beautiful calm landscape"
+
+
 def make_text_picture(plan, items):
     """A picture that contains the given words. Returns (image, note, error)."""
+    plan = scene_only(plan)
     urdu = any(item["urdu"] for item in items)
     wanted = [item["text"] for item in items]
     script = (
@@ -3946,7 +4037,7 @@ def make_text_picture(plan, items):
             return written, "✍️ الفاظ ایپ نے خود صاف لکھے ہیں", ""
     if best:
         return best, "⚠️ لکھائی کی درستگی پوری یقینی نہیں، ایک بار دیکھ لیں", ""
-    return None, "", STUDIO_ERROR[0] or error or "no result"
+    return None, "", studio_failure_text() or error or "no result"
 
 
 # ---- editing a photo ----
@@ -4015,6 +4106,150 @@ def build_edit_prompt(plan):
     return " ".join(parts)
 
 
+def locate_text(source, wanted):
+    """Pixel box (x1, y1, x2, y2) of a piece of text inside a picture, found by the vision model."""
+    from PIL import Image
+
+    jpeg = prepare_image(source) or source
+    sent_w, sent_h = Image.open(io.BytesIO(jpeg)).size
+    reply, _ = vision_call(
+        jpeg, "",
+        prompt=(
+            'Find this exact text in the image: "%s". Reply with ONE JSON object only: '
+            '{"box":[x1,y1,x2,y2]} = the tight rectangle around ALL of that text, with '
+            "coordinates from 0 to 1000 (x1,y1 top-left corner; x2,y2 bottom-right "
+            'corner; 0,0 is the top-left of the image). If the text is not in the image '
+            'reply {"box":null}.' % wanted[:200]
+        ),
+        max_tokens=200,
+    )
+    data = json_from(reply) or {}
+    box = data.get("box")
+    try:
+        x1, y1, x2, y2 = [float(v) for v in box]
+    except Exception:
+        return None
+    if max(x1, y1, x2, y2) > 1000:  # the model answered in pixels of the picture it saw
+        x1, x2, y1, y2 = x1 / sent_w, x2 / sent_w, y1 / sent_h, y2 / sent_h
+    else:
+        x1, x2, y1, y2 = x1 / 1000, x2 / 1000, y1 / 1000, y2 / 1000
+    width, height = Image.open(io.BytesIO(source)).size
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    if x2 - x1 < 0.02 or y2 - y1 < 0.01 or (x2 - x1) * (y2 - y1) > 0.7:
+        return None
+    return (int(x1 * width), int(y1 * height), int(x2 * width), int(y2 * height))
+
+
+def fill_removed_text(pixels, mask, background):
+    """Paints over the masked (old text) pixels using the colours around them."""
+    import numpy as np
+
+    filled = pixels.astype("float32").copy()
+    known = ~mask
+    filled[mask] = background
+    work = mask.copy()
+    for _ in range(40):
+        if not work.any():
+            break
+        weight = known.astype("float32")
+        total = np.zeros_like(filled)
+        count = np.zeros(mask.shape, dtype="float32")
+        padded_f = np.pad(filled * weight[..., None], ((2, 2), (2, 2), (0, 0)))
+        padded_w = np.pad(weight, ((2, 2), (2, 2)))
+        for dy in range(5):
+            for dx in range(5):
+                total += padded_f[dy:dy + mask.shape[0], dx:dx + mask.shape[1]]
+                count += padded_w[dy:dy + mask.shape[0], dx:dx + mask.shape[1]]
+        reach = work & (count > 0)
+        if not reach.any():
+            break
+        filled[reach] = total[reach] / count[reach][..., None]
+        known = known | reach
+        work = work & ~reach
+    return filled.clip(0, 255).astype("uint8")
+
+
+def local_text_swap(source, old_text, new_text):
+    """Free fallback: finds the old text, paints it out and writes the new text in the same place
+    with the same colour. Returns (png_bytes, error)."""
+    try:
+        import numpy as np
+        from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+        box = locate_text(source, old_text)
+        if not box:
+            return None, "old text not found in the picture"
+        picture = Image.open(io.BytesIO(source)).convert("RGB")
+        width, height = picture.size
+        pad_x = max(6, int((box[2] - box[0]) * 0.06))
+        pad_y = max(6, int((box[3] - box[1]) * 0.25))
+        left, top = max(0, box[0] - pad_x), max(0, box[1] - pad_y)
+        right, bottom = min(width, box[2] + pad_x), min(height, box[3] + pad_y)
+        region = picture.crop((left, top, right, bottom))
+        pixels = np.asarray(region).astype("int16")
+        rows, cols = pixels.shape[:2]
+        ring = np.concatenate([
+            pixels[: max(2, rows // 12)].reshape(-1, 3), pixels[-max(2, rows // 12):].reshape(-1, 3),
+            pixels[:, : max(2, cols // 40)].reshape(-1, 3), pixels[:, -max(2, cols // 40):].reshape(-1, 3),
+        ])
+        background = np.median(ring, axis=0)
+        distance = np.abs(pixels - background).max(axis=2)
+        cut = max(30.0, float(np.percentile(distance, 97)) * 0.45)
+        mask = distance > cut
+        share = mask.mean()
+        if share < 0.004 or share > 0.55:
+            mask = np.ones(mask.shape, dtype=bool)  # fall back to the whole rectangle
+        else:  # thicken the strokes a little so no edge of the old letters is left
+            thick = Image.fromarray((mask * 255).astype("uint8")).filter(ImageFilter.MaxFilter(7))
+            mask = np.asarray(thick) > 127
+        text_pixels = pixels[(distance > cut) & mask] if share >= 0.004 else pixels[distance > np.percentile(distance, 90)]
+        ink = np.median(text_pixels, axis=0) if len(text_pixels) else np.array([30, 30, 30])
+        clean = fill_removed_text(pixels.astype("uint8"), mask, background)
+        result = Image.fromarray(clean)
+        ys, xs = np.nonzero(mask)
+        if share < 0.004 or share > 0.55:
+            ys, xs = np.array([pad_y, rows - pad_y]), np.array([pad_x, cols - pad_x])
+        tx1, tx2, ty1, ty2 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
+        target_w, target_h = max(10, tx2 - tx1), max(10, ty2 - ty1)
+        urdu = has_arabic(new_text)
+        tools = text_tools(urdu)
+        if not tools or not tools[0]:
+            return None, "no font available for this text"
+        path, engine, extra, shaper = tools
+        draw = ImageDraw.Draw(result)
+        shown = shaper(new_text)
+        size = max(8, target_h * 2)
+        while size > 8:
+            font = ImageFont.truetype(path, size, layout_engine=engine)
+            bb = draw.textbbox((0, 0), shown, font=font, **extra)
+            if bb[2] - bb[0] <= target_w * 1.04 and bb[3] - bb[1] <= target_h * 1.25:
+                break
+            size = int(size * 0.94)
+        bb = draw.textbbox((0, 0), shown, font=font, **extra)
+        x = tx1 + (target_w - (bb[2] - bb[0])) / 2 - bb[0]
+        y = ty1 + (target_h - (bb[3] - bb[1])) / 2 - bb[1]
+        draw.text((x, y), shown, font=font, fill=tuple(int(v) for v in ink), **extra)
+        picture.paste(result, (left, top))
+        out = io.BytesIO()
+        picture.save(out, "PNG")
+        return out.getvalue(), ""
+    except Exception as error:
+        return None, "local text swap: " + type(error).__name__ + " " + str(error)[:100]
+
+
+def local_swap_all(source, plan):
+    """Applies every old→new text change of the plan on the picture, one after another."""
+    current = source
+    for item in plan.get("texts", []):
+        if not item.get("old"):
+            return None, "no old text given"
+        current, error = local_text_swap(current, item["old"], item["new"])
+        if not current:
+            return None, error
+    return current, ""
+
+
 def edit_picture(source, plan):
     """Edits a photo. Returns (image, note, error)."""
     new_texts = [item["new"] for item in plan.get("texts", [])]
@@ -4033,7 +4268,16 @@ def edit_picture(source, plan):
             break
     if best:
         return best, "⚠️ نئی لکھائی کی درستگی پوری یقینی نہیں، ایک بار غور سے دیکھ لیں", ""
-    return None, "", STUDIO_ERROR[0] or "no result"
+    if plan.get("texts") and all(item.get("old") for item in plan["texts"]):
+        swapped, swap_error = local_swap_all(source, plan)
+        if swapped:
+            good, _missing = texts_match(read_picture_text(swapped), new_texts)
+            note = "✍️ ایپ نے پرانی لکھائی مٹا کر نئی لکھائی خود لکھی ہے"
+            if not good:
+                note += "\n⚠️ نتیجہ ایک بار غور سے دیکھ لیں"
+            return swapped, note, ""
+        STUDIO_ERRORS.append(swap_error)
+    return None, "", studio_failure_text()
 
 
 def recent_picture_source(messages):
@@ -4989,7 +5233,7 @@ def show_message(role, text, image=None, key=0, svg=None, explanation=None,
                     safe_line = line.replace("]", "\\]")
                     st.markdown(":green[" + safe_line + "]")
             if user_images:
-                st.image(user_images, width=180)
+                st.image(user_images, width=480)
         elif svg:
             show_svg(svg, key)
             if explanation:
